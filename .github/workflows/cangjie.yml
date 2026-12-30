@@ -1,0 +1,240 @@
+name: Cangjie
+run-name: ${{ github.event.head_commit.message || github.event.pull_request.title || format('{0} · {1}', github.ref_name, github.sha) }}
+
+env:
+  HEAD_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+  CANGJIE_VERSION: "1.2.1"
+  # Representative exchange set for the offline static request/response fixture lane.
+  CANGJIE_OFFLINE_EXCHANGES: "bitstamp coinbase kraken"
+  # Offline brokerId test set (bit2me/bybit/coinbase/cryptocom).
+  CANGJIE_ID_EXCHANGES: "bit2me bybit coinbase cryptocom"
+  # Official Cangjie 1.2.1 linux-x64 SDK archive. Override with repository variable CANGJIE_SDK_URL.
+  CANGJIE_SDK_URL_DEFAULT: "https://cangjie-lang.cn/v1/files/auth/downLoad?nsId=142267&fileName=cangjie-sdk-linux-x64-1.2.1.tar.gz&objectKey=6af2edbae4bd101f57762f7c"
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ !contains(github.event.head_commit.message, '[Automated changes]') }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    if: ${{ !startsWith(github.event.head_commit.message, 'Update changelog for') && !startsWith(github.event.head_commit.message, '[Automated changes]') && !contains(github.event.head_commit.message, 'Merge branch ''master'' of https://github.com/ccxt/ccxt') }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          clean: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install system dependencies (libcurl)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev pkg-config
+          curl-config --version
+          curl-config --libs
+          pkg-config --libs libcurl
+
+      - name: Install Cangjie SDK
+        env:
+          CANGJIE_SDK_URL: ${{ vars.CANGJIE_SDK_URL || secrets.CANGJIE_SDK_URL }}
+        run: |
+          set -euo pipefail
+          version="${CANGJIE_VERSION}"
+          url="${CANGJIE_SDK_URL:-${CANGJIE_SDK_URL_DEFAULT}}"
+          sdk_root="${RUNNER_TOOL_CACHE:-$HOME/.cache}/cangjie/${version}"
+          if [ ! -x "$sdk_root/bin/cjc" ]; then
+            archive="$RUNNER_TEMP/cangjie-sdk-linux-x64-${version}.tar.gz"
+            echo "Downloading Cangjie SDK ${version} from ${url%%\?*}"
+            curl -fsSL --retry 3 --retry-delay 5 "$url" -o "$archive"
+            extract="$RUNNER_TEMP/cangjie-sdk-extract"
+            rm -rf "$extract"
+            mkdir -p "$extract"
+            tar -xzf "$archive" -C "$extract"
+            envsetup="$(find "$extract" -name envsetup.sh -print -quit)"
+            if [ -z "$envsetup" ]; then
+              echo "envsetup.sh not found in the Cangjie SDK archive" >&2
+              exit 1
+            fi
+            mkdir -p "$(dirname "$sdk_root")"
+            rm -rf "$sdk_root"
+            mv "$(dirname "$envsetup")" "$sdk_root"
+            rm -f "$archive"
+          fi
+          if [ ! -x "$sdk_root/bin/cjc" ]; then
+            echo "cjc not found under $sdk_root" >&2
+            exit 1
+          fi
+          "$sdk_root/bin/cjc" --version
+          "$sdk_root/bin/cjc" --version | grep -q "Cangjie Compiler: ${version}"
+          {
+            echo "CANGJIE_HOME=$sdk_root"
+            echo "CJC=$sdk_root/bin/cjc"
+          } >> "$GITHUB_ENV"
+          {
+            echo "$sdk_root/bin"
+            echo "$sdk_root/tools/bin"
+          } >> "$GITHUB_PATH"
+          runtime_lib="$(find "$sdk_root/runtime/lib" -maxdepth 1 -type d -name '*_cjnative' -print -quit 2>/dev/null || true)"
+          if [ -n "$runtime_lib" ]; then
+            echo "LD_LIBRARY_PATH=${runtime_lib}:$sdk_root/tools/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          fi
+          echo "Cangjie SDK installed at $sdk_root"
+
+      - name: Install npm dependencies
+        run: npm ci --include=dev
+
+      - name: Determine modified files
+        run: ./build/utils/init_actions.sh
+
+      - name: Resolve Cangjie scope
+        id: scope
+        run: |
+          set -euo pipefail
+          smoke="bequant coincheck binance okx bybit mexc"
+          full=false
+          if [ "${important_modified:-false}" = "true" ] || [ "${cangjie_modified:-false}" = "true" ] || [ "${GITHUB_REF}" = "refs/heads/master" ]; then
+            full=true
+          elif git diff --name-only HEAD^1 HEAD 2>/dev/null | grep -qE '^(cangjie/|package\.json$|package-lock\.json$|build/cangjie|build/ir/printers/cangjie|build/tests/test\.cangjie)'; then
+            full=true
+          fi
+          rest_clean=""
+          for id in ${rest_files:-}; do
+            case "$id" in
+              ''|*[!A-Za-z0-9]*) continue ;;
+            esac
+            case " $rest_clean " in
+              *" $id "*) continue ;;
+            esac
+            rest_clean="${rest_clean:+$rest_clean }$id"
+          done
+          ws_clean=""
+          for id in ${ws_files:-}; do
+            case "$id" in
+              ''|*[!A-Za-z0-9]*) continue ;;
+            esac
+            case " $ws_clean " in
+              *" $id "*) continue ;;
+            esac
+            ws_clean="${ws_clean:+$ws_clean }$id"
+          done
+          compile_clean=""
+          for id in $rest_clean $ws_clean; do
+            case " $compile_clean " in
+              *" $id "*) continue ;;
+            esac
+            compile_clean="${compile_clean:+$compile_clean }$id"
+          done
+          rest_args=""
+          pro_args=""
+          compile_ids=""
+          if [ "$full" = "true" ]; then
+            rest_args="--all"
+            pro_args="--all"
+            compile_ids="__all__"
+          elif [ -n "$compile_clean" ]; then
+            rest_args="$compile_clean"
+            pro_args="$ws_clean"
+            compile_ids="$compile_clean"
+          else
+            pro_smoke=""
+            for id in $smoke; do
+              if [ -f "ts/src/pro/${id}.ts" ]; then
+                pro_smoke="${pro_smoke:+$pro_smoke }$id"
+              fi
+            done
+            rest_args="$smoke"
+            pro_args="$pro_smoke"
+            compile_ids="$smoke"
+          fi
+          echo "full=$full" >> "$GITHUB_OUTPUT"
+          echo "rest_args=$rest_args" >> "$GITHUB_OUTPUT"
+          echo "pro_args=$pro_args" >> "$GITHUB_OUTPUT"
+          echo "compile_ids=$compile_ids" >> "$GITHUB_OUTPUT"
+          echo "Cangjie scope: full=$full rest_args='$rest_args' pro_args='$pro_args' compile_ids='$compile_ids'"
+
+      - name: Cangjie printer and IR tests
+        run: npm run test-cangjie
+
+      - name: Pre-transpile (export exchanges + implicit API)
+        run: npm run pre-transpile-cj
+
+      - name: Transpile REST (Cangjie)
+        run: |
+          set -euo pipefail
+          args="${{ steps.scope.outputs.rest_args }}"
+          if [ "$args" = "--all" ]; then
+            npm run transpileCJRest
+          else
+            npx tsx build/cangjieTranspiler.ts $args
+          fi
+
+      - name: Transpile Pro (Cangjie)
+        run: |
+          set -euo pipefail
+          args="${{ steps.scope.outputs.pro_args }}"
+          if [ "$args" = "--all" ]; then
+            npm run transpileCJPro
+          elif [ -n "$args" ]; then
+            npx tsx build/cangjieTranspiler.ts --pro $args
+          else
+            echo "No Pro modules selected; skipping."
+          fi
+
+      - name: Cangjie runtime selftest
+        run: bash cangjie/scripts/selftest.sh
+
+      - name: Cangjie static request/response fixture tests
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          # Ensure the representative fixture exchanges (and their dependencies) are generated
+          # even on scoped PRs that only transpiled another venue.
+          npx tsx build/cangjieTranspiler.ts $CANGJIE_OFFLINE_EXCHANGES
+          npm run test-cangjie-offline
+
+      - name: Cangjie brokerId tests
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          npx tsx build/cangjieTranspiler.ts $CANGJIE_ID_EXCHANGES
+          npm run id-tests-cangjie
+
+      - name: Compile Cangjie sources
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          full="${{ steps.scope.outputs.full }}"
+          if [ "$full" = "true" ]; then
+            bash cangjie/scripts/build-all.sh
+          else
+            for id in ${{ steps.scope.outputs.compile_ids }}; do
+              bash cangjie/scripts/build-exchange.sh "$id"
+            done
+          fi
+
+      - name: Upload Cangjie sources and libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: cangjie-files
+          path: |
+            cangjie/
+            !cangjie/target/
+            !cangjie/cjpm.lock
+            !cangjie/.mimosa/
+          if-no-files-found: error

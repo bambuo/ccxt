@@ -30,11 +30,13 @@ The pro class imports the REST class as `<exchange>Rest` and extends it. `descri
 | C# | n/a | native `Task`/`async` | `System.Net.WebSockets` | PascalCase wrappers in `cs/ccxt/wrappers/` |
 | Go | `(value, error)` returns | none | `gorilla/websocket` | three files per exchange: `<ex>.go`, `<ex>_api.go`, `<ex>_wrapper.go` |
 | Rust | n/a | native `async` (tokio) | `tokio-tungstenite` | cargo workspace under `rust/`: `ccxt-base` (cores), `ccxt` / `ccxt-pro` / `ccxt-prediction` (typed wrappers) |
+| Cangjie | none | `Future<T>` wrappers (`spawn` core, `.get()` await) | libcurl `curl_ws_*` (`cangjie/src/ws_*.cj`) | hand-written runtime in `cangjie/src/`, generated `*.cj` gitignored; offline test runner in `cangjie/tests/test_runner.cj` |
 
-### Two transpilers
+### Three transpilers
 
 1. **Regex** — `build/transpile.ts`, `build/transpileWS.ts` → Python and PHP. Brittle; depends on TS formatting.
 2. **AST** — `ast-transpiler` npm package, used by `build/csharpTranspiler.ts`, `build/goTranspiler.ts` and `build/rustTranspiler.ts` → C#, Go and Rust. More forgiving.
+3. **IR / CangjiePrinter** — `build/cangjieTranspiler.ts` + `build/ir/printers/cangjie*` → Cangjie (`cangjie/src/*.cj`); shares `build/ir/lower.ts` with the AST targets.
 
 Code in `ts/src/` must satisfy **both**.
 
@@ -52,6 +54,8 @@ Code in `ts/src/` must satisfy **both**.
 - `ts/src/pro/test/Exchange/test.watch*.ts` — WS unified-method tests
 - `ts/src/test/base/**`, `ts/src/pro/test/base/**` — base unit tests
 - Static fixtures: `ts/src/test/static/{request,response}/<exchange>.json`
+- Cangjie hand-written runtime (whitelisted in `.gitignore`): `cangjie/src/{dict,errors,runtime,extensions,precise,json,http,crypto,ethabi,keypem,p256,msgpack,starknet,dydx_proto,keycrypt,field,fiat_scalar,scalar,point,ed25519,ws_*,mexc_proto,exchange_base,selftest}.cj`
+- Cangjie offline test harness: `cangjie/tests/test_runner.cj`, `cangjie/scripts/*` (fixture runner/dispatch generator `build/cangjieTestDispatch.ts`), `cangjie/README.md`
 
 ---
 
@@ -68,6 +72,7 @@ These are overwritten by the build:
 - `go/v4/*.go` and `go/v4/pro/*.go` (every per-exchange Go file)
 - `rust/**` — the whole generated tree is gitignored and rebuilt by `rust.yml` on every run (only `binance` is kept in git as the reference venue)
 - `ts/src/abstract/*.ts` (emitted from each exchange's `api` block)
+- `cangjie/src/*.cj` per-exchange/API/Pro outputs (gitignored; only the hand-written runtime whitelist is tracked), `cangjie/target/**`, `cangjie/cjpm.lock`
 - `dist/**`, `build/ccxt.wiki`, `index.d.cts`
 - `README.md` exchange tables, `wiki/Exchange-Markets*.md`
 - `python/{README.md,LICENSE.txt,keys.json,package.json}` (copies)
@@ -101,6 +106,7 @@ C#: only `cs/ccxt/base/Exchange.BaseMethods.cs` and the type files `cs/ccxt/base
 - `php/{<ErrorName>.php, Precise.php, Throttler.php}`, `php/static_dependencies/**`, `php/pro/{Client.php, ArrayCache*.php, OrderBook.php, BaseCache.php}`, top of `php/Exchange.php`
 - `cs/ccxt/base/Exchange.*.cs` (except `BaseMethods.cs` and `Exchange.Types.cs`), `cs/ccxt/static/**`, `cs/ccxt/ws/{Client,ArrayCache,Future,OrderBook}.cs`
 - Go base lives outside `go/v4/` (in separate base packages — confirm via imports in `go/v4/<exchange>.go`)
+- Cangjie: `cangjie/src/{exchange_base,runtime,precise,json,http,crypto,ethabi,keypem,p256,msgpack,starknet,dydx_proto,keycrypt,field,fiat_scalar,scalar,point,ed25519,ws_*,mexc_proto}.cj`, `cangjie/src/selftest.cj`, `cangjie/tests/test_runner.cj`, `cangjie/scripts/*` — everything else under `cangjie/src/` is generated from TS
 
 ---
 
@@ -119,6 +125,10 @@ C#: only `cs/ccxt/base/Exchange.BaseMethods.cs` and the type files `cs/ccxt/base
 | Static request | `ts/src/test/static/request/<exchange>.json` | yes | exchange request URL/body changed |
 | Static response | `ts/src/test/static/response/<exchange>.json` | yes | exchange response parsing changed |
 | Static WS | `ts/src/test/static/ws/<exchange>.json` | yes | ws message handling / watch* parsing changed — replays canned frames into `handleMessage` via a mocked transport and asserts the watch result (`npm run ws-tests-<lang>`, entry needs the exact client `url`) |
+| Cangjie runtime selftest | `cangjie/src/selftest.cj` | yes | Cangjie hand-written runtime/base changed (`bash cangjie/scripts/selftest.sh` / `npm run test-base-rest-cangjie`) |
+| Cangjie static request/response | same `ts/src/test/static/{request,response}/<exchange>.json` via `cangjie/tests/test_runner.cj` | yes | Cangjie parsing/request/sign changed; run `npm run test-cangjie-offline` (representative set) or `npm run ti-cangjie -- <exchange> --requestTests/--responseTests` |
+| Cangjie live unified-method | subset of `ts/src/test/Exchange/test.fetch*.ts` ported in `cangjie/tests/test_runner.cj` | NO | `node run-tests --cangjie <exchange>` / `bash cangjie/scripts/test-runner.sh <exchange>` (loads markets + fetchCurrencies/fetchTicker/fetchTickers/fetchOrderBook/fetchTrades/fetchOHLCV/fetchStatus/fetchTime) |
+| Cangjie brokerId (`--idTests`) | bit2me/bybit/coinbase/cryptocom in `cangjie/tests/test_runner.cj` | yes | `npm run id-tests-cangjie` or `node run-tests --cangjie <ex> --idTests` |
 | ID tests | `api` block | yes | new endpoints added |
 | Live | real exchange | NO | smoke-check before merge; never primary gate |
 
@@ -157,8 +167,10 @@ npm run response-tests       # all langs
 | TS | `npm run ti-ts` | PHP | `npm run ti-php` (sync via `--sync`) |
 | JS | `npm run ti-js` | C# | `npm run ti-cs` |
 | Python | `npm run ti-py` (sync via `--sync`) | Go | `npm run ti-go` |
+| Java | `npm run ti-java` / `./java/gradlew -p java tests:run` | Rust | `npm run ti-rust` |
+| Cangjie | `bash cangjie/scripts/test-runner.sh <ex>` (`npm run ti-cangjie -- ...`; static `--request/--response`, live unified default, `--idTests`, `--baseTests`) | Cangjie fixtures | `npm run test-cangjie-offline` (`request-cangjie` / `response-cangjie`), `id-tests-cangjie`, `test-base-rest-cangjie` |
 
-Combined offline matrix: `npm run id-tests`, `request-tests`, `response-tests`, `test-base-rest`, `test-base-ws`.
+Combined offline matrix: `npm run id-tests`, `request-tests`, `response-tests`, `test-base-rest`, `test-base-ws`. Cangjie uses `request-cangjie` / `response-cangjie` (curated representative exchanges; override `CANGJIE_OFFLINE_EXCHANGES` or pass ids), `id-tests-cangjie` (bit2me/bybit/coinbase/cryptocom; override `CANGJIE_ID_EXCHANGES`), `test-base-rest-cangjie`, plus `npm run test-cangjie` (printer/IR) and `npm run test-cangjie-selftest`. Live public unified-method tests run with `node run-tests --cangjie <exchange>`.
 
 ### 5.5 Live tests (last)
 
@@ -302,6 +314,9 @@ npm run transpileJavaSingle -- <ex>        # REST
 npm run transpileJavaSingle -- --ws <ex>   # WebSocket
 npm run go-build-single -- <ex1> <ex2> # Go scoped
 tsx build/granular-rust-build.ts <ex1> <ex2>  # Rust scoped (pulls in ancestors + prediction tier)
+npm run pre-transpile-cj && npm run transpileCJRest   # Cangjie REST (106 exchanges into cangjie/src)
+npm run transpileCJPro                                # Cangjie Pro/WS (78 exchanges)
+npx tsx build/cangjieTranspiler.ts --pro <ex>         # Cangjie scoped (includes alias parents)
 ```
 
 ### 6.3 Compile each target
@@ -315,6 +330,10 @@ npm run check-python-syntax  # tox -e qa
 npm run check-php-syntax
 go -C go build ./tests/main.go   # Go test binary
 go fmt .                         # Go format (in go/v4 and go/tests/base)
+bash cangjie/scripts/selftest.sh          # Cangjie runtime selftest
+bash cangjie/scripts/build-exchange.sh <ex>  # one Cangjie exchange (REST + Pro staticlib)
+bash cangjie/scripts/build-all.sh         # all Cangjie REST + Pro (106 + 78 staticlibs)
+(cd cangjie && cjpm build)                # Cangjie cjpm package build
 ```
 
 ### 6.4 Full build (slow)
@@ -339,6 +358,16 @@ npm run request-py-sync -- <ex> && npm run request-py-async -- <ex>  # Python sc
 npm run request-php-sync -- <ex> && npm run request-php-async -- <ex> # PHP scoped
 npm run response-{js,py,php,cs,go,java,rust}     # same pattern
 npm run ws-tests-rust -- <ex>                # Rust WS static tests
+# Cangjie:
+npm run test-cangjie                          # printer + IR unit tests
+npm run test-cangjie-selftest                 # cangjie/src/selftest.cj runtime selftest
+npm run test-cangjie-offline                  # static request+response fixtures (representative: bitstamp coinbase kraken)
+npm run id-tests-cangjie                      # offline brokerId tests (bit2me bybit coinbase cryptocom)
+npm run test-base-rest-cangjie                # base tests entry (runtime selftest)
+npm run request-cangjie -- <ex> && npm run response-cangjie -- <ex>  # per-exchange fixture lane
+node run-tests --cangjie --request --response <ex>   # static fixture launcher entry
+node run-tests --cangjie <ex>                 # live public unified-method tests
+node run-tests --cangjie <ex> --idTests       # brokerId launcher entry
 ```
 
 ### 6.4.2 Live tests
@@ -358,6 +387,7 @@ npm run live-tests -- --csharp && npm run live-tests-ws -- --csharp  # C# full
 - [ ] `npm run transpileCS` + `npm run buildCS`
 - [ ] `npm run transpileGO` + `npm run buildGO`
 - [ ] `npm run transpileRust` + `npm run buildRust`
+- [ ] Cangjie changes: `npm run transpileCJRest` + `npm run transpileCJPro`, `npm run test-cangjie`, `npm run test-cangjie-selftest`, `npm run test-cangjie-offline`, `npm run id-tests-cangjie`, `cangjie/scripts/build-all.sh` / `cjpm build`
 - [ ] `npm run check-python-syntax` + `npm run check-php-syntax`
 - [ ] Offline tests touched: `request-tests`, `response-tests`, `id-tests`; `test-base-rest`/`-ws` if base changed
 - [ ] At least one live smoke test on the affected exchange
@@ -366,7 +396,7 @@ npm run live-tests -- --csharp && npm run live-tests-ws -- --csharp  # C# full
 
 ### 6.6 GitHub Actions CI
 
-Seven parallel workflows (`.github/workflows/`), each on `ubuntu-latest` + Node 20. `build/utils/init_actions.sh` detects `important_modified` (base/build/test files → full transpile + all tests) vs scoped (only changed exchanges). On `master` pushes, generated output is auto-committed.
+Eight parallel workflows (`.github/workflows/`), each on `ubuntu-latest` + Node 20/22. `build/utils/init_actions.sh` detects `important_modified` (base/build/test files → full transpile + all tests), `cangjie_modified` (Cangjie paths/package.json → Cangjie full run) and scoped per-exchange changes. On `master` pushes, generated output is auto-committed (Cangjie stays gitignored and is uploaded as an artifact).
 
 | Lang | Workflow | Pre-transpile | Full transpile | Build | Live tests |
 |---|---|---|---|---|---|
@@ -377,6 +407,7 @@ Seven parallel workflows (`.github/workflows/`), each on `ubuntu-latest` + Node 
 | Go | `go-app.yml` | `export-exchanges && emitAPI` | `goTranspiler.ts && --ws` | `buildGO` + `go fmt` | `./run-tests-simul.sh --go` |
 | Java | `java.yml` | `pre-transpile-java` | `transpileJava` | `buildJava` | `./run-tests-simul.sh --java` |
 | Rust | `rust.yml` | `export-exchanges && emitAPI` | `rustTranspiler.ts` (+ `--ws`); scoped PRs use `granular-rust-build.ts` | `buildRust` | `./run-tests-simul.sh --rust` |
+| Cangjie | `cangjie.yml` | `pre-transpile-cj` | `cangjieTranspiler.ts --all` + `--pro --all` | selftest + `test-cangjie-offline` + `id-tests-cangjie` + `build-all.sh` | `--cangjie` entry wired for static request/response, live public unified methods and `--idTests`/`--baseTests`; live WS remains manual |
 
 Rust gotcha: base tests under `ts/src/test/base/**` auto-transpile to Rust too (`rust/tests/base/`), but the Rust `BaseCore` implements only part of the base surface — a base test calling an unimplemented method fails `cargo` compile (E0599) even though every other language passes. Skip such a test by name in `build/rustTranspiler.ts`'s base-test loop (its `tests.init` call is dropped automatically) until the method lands on `BaseCore`.
 
@@ -596,6 +627,9 @@ php/async/, php/pro/    GENERATED + hand-written ReactPHP plumbing
 cs/ccxt/                GENERATED + hand-written base/ (except BaseMethods.cs)
 go/v4/                  GENERATED Go (every file is transpiled)
 rust/                   GENERATED Rust cargo workspace (gitignored except the binance reference venue)
+cangjie/src/            hand-written Cangjie runtime (whitelisted) + gitignored generated exchanges/API/Pro
+cangjie/tests/, cangjie/scripts/  Cangjie static fixture runner + offline test/build scripts
+cangjie/README.md       Cangjie backend layout, tests, CI, platform limitations
 wiki/                   docs (Manual.md = authoritative API spec)
 examples/               per-language end-user examples
 .claude/skills/         per-language usage skills (/ccxt-python, /ccxt-typescript, …)

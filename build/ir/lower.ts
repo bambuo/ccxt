@@ -622,7 +622,7 @@ class SourceLowerer {
             const innerIr = ir.kind === 'promise' ? ir.inner : ir;
             return irPromise(this.applyCcxtAliasOverride(innerRaw, innerIr));
         }
-        if (rawText === 'Client' || rawText === 'Precise' || rawText === 'WsOrderBook' || WS_INFRA_CLASSES.has(rawText) || this.errorImports.has(rawText)) {
+        if (rawText === 'Client' || rawText === 'WsClient' || rawText === 'FutureInterface' || rawText === 'Precise' || rawText === 'WsOrderBook' || WS_INFRA_CLASSES.has(rawText) || this.errorImports.has(rawText)) {
             return irClass(rawText);
         }
         return ir;
@@ -850,6 +850,16 @@ class SourceLowerer {
 
             const sym = tsType.symbol ?? (tsType as any).getSymbol?.();
             const symName: string | undefined = sym?.name;
+            // A default-exported class (`import WsClient from './ws/WsClient.js'`) reports the
+            // symbol name `default`; the class declaration (or the import alias) carries the real
+            // class name.
+            const aliasSymName: string | undefined = (tsType as any).aliasSymbol?.name;
+            let declaredClassName: string | undefined = undefined;
+            const symDecl = sym?.valueDeclaration ?? sym?.declarations?.[0];
+            if (symDecl !== undefined && (ts.isClassDeclaration(symDecl) || ts.isInterfaceDeclaration(symDecl)) && symDecl.name !== undefined) {
+                declaredClassName = symDecl.name.text;
+            }
+            const wsClassName = symName === 'default' ? (declaredClassName ?? aliasSymName) : symName;
 
             if (symName === 'Uint8Array' || symName === 'Buffer') {
                 return IR_BYTES;
@@ -867,8 +877,8 @@ class SourceLowerer {
             if (symName && EXCHANGE_BASE_SUBCLASSES.has(symName)) {
                 return irClass('Exchange');
             }
-            if (symName && (WS_INFRA_CLASSES.has(symName) || ARRAY_LIKE_WS_CLASSES.has(symName) || symName === 'Client' || symName === 'Precise' || symName === 'WsOrderBook' || symName.endsWith('Error') || symName === 'Exchange' || symName === 'PredictionExchange')) {
-                return irClass(symName);
+            if (wsClassName && (WS_INFRA_CLASSES.has(wsClassName) || ARRAY_LIKE_WS_CLASSES.has(wsClassName) || wsClassName === 'Client' || wsClassName === 'WsClient' || wsClassName === 'FutureInterface' || wsClassName === 'Precise' || wsClassName === 'WsOrderBook' || wsClassName.endsWith('Error') || wsClassName === 'Exchange' || wsClassName === 'PredictionExchange' || (symName !== undefined && this.errorImports.has(symName)))) {
+                return irClass(wsClassName);
             }
 
             // String index signature -> dict
@@ -2003,6 +2013,11 @@ class SourceLowerer {
                     varType = init.type;
                 } else {
                     varType = this.typeFromNode(decl.name);
+                    // `const restInstance = new bequantRest ()`: the alias's REST render class is
+                    // the exchange class of the same module (`Bequant`), not a Dict.
+                    if (init !== undefined && init.kind === 'newExpr' && init.restExchangeId !== undefined) {
+                        varType = irClass(init.restExchangeId);
+                    }
                 }
                 // Preserve integer precision when initialized from an int expression
                 if (init && init.type.kind === 'int' && varType.kind === 'float') {

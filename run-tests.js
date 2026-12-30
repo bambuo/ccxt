@@ -32,6 +32,7 @@ const langKeys = {
     '--go': false,      // run GO tests only
     '--java': false,    // run Java tests only
     '--rust': false,
+    '--cangjie': false, // run Cangjie tests only
 }
 
 const debugKeys = {
@@ -52,6 +53,8 @@ const exchangeSpecificFlags = {
     '--loadKeys': false,
     '--request': false,
     '--response': false,
+    '--idTests': false,
+    '--baseTests': false,
     // force the prediction-markets namespace for ids present in both ccxt and ccxt.prediction
     // (e.g. hyperliquid), and opt into the funded order-placement prediction test
     '--prediction': false,
@@ -88,7 +91,8 @@ if (maxConcurrency === undefined) {
     // endpoints, so concurrency is limited by memory, not CPU. A rust tests.bin holds
     // ~100-270 MB, so 20 is affordable and keeps the lane from serialising on latency.
     const onlyRust = (selectedLangs.length === 1) && langKeys['--rust']
-    maxConcurrency = langKeys['--java'] ? 3 : ((onlyLightLangs || onlyRust) ? 20 : 5)
+    const onlyCangjie = (selectedLangs.length === 1) && langKeys['--cangjie']
+    maxConcurrency = langKeys['--java'] ? 3 : (onlyCangjie ? 2 : ((onlyLightLangs || onlyRust) ? 20 : 5))
 }
 
 const wsFlag = exchangeSpecificFlags['--ws'] ? 'WS': '';
@@ -400,6 +404,7 @@ const testExchange = async (exchange) => {
         { key: '--go',           language: 'GO',           exec: [ ...goExec,          ...args] },
         { key: '--java',         language: 'Java',         exec: [ './java/gradlew', '-p', 'java', 'tests:run', getJavaArgs(args)] },
         { key: '--rust',         language: 'Rust',         exec: [ ...rustExec,        ...args] },
+        { key: '--cangjie',      language: 'Cangjie',      exec: [ 'bash', 'cangjie/scripts/test-runner.sh', ...args] },
     ];
 
     // select tests based on cli arguments

@@ -113,10 +113,19 @@ else
     PREDICTION_MODIFIED="false"
 fi
 
+# Cangjie backend sources live under cangjie/ (hand-written runtime + tests) and build/; flag
+# them separately so the Cangjie workflow can do a full transpile/test pass on any backend
+# change without forcing every other language workflow into its full matrix.
+if echo "$diff" | grep -qE '^cangjie/|^build/cangjie|^build/ir/printers/cangjie|^build/tests/test\.cangjie|^\.github/workflows/cangjie\.yml|^package\.json$|^package-lock\.json$'; then
+    CANGJIE_MODIFIED="true"
+else
+    CANGJIE_MODIFIED="false"
+fi
+
 # echo "$diff_without_statics"
 
 if [ "$IMPORTANT_MODIFIED" == "true" ]; then
-  echo "{\"important_modified\": \"$IMPORTANT_MODIFIED\", \"prediction_modified\": \"$PREDICTION_MODIFIED\", \"rest_exchanges\": [], \"ws_exchanges\": [], \"prediction_exchanges\": []}"
+  echo "{\"important_modified\": \"$IMPORTANT_MODIFIED\", \"prediction_modified\": \"$PREDICTION_MODIFIED\", \"cangjie_modified\": \"$CANGJIE_MODIFIED\", \"rest_exchanges\": [], \"ws_exchanges\": [], \"prediction_exchanges\": []}"
   exit
 fi
 
@@ -218,4 +227,4 @@ else
   prediction_exchanges_json=$(printf '%s\n' "${PREDICTION_EXCHANGES[@]}" | jq -R . | jq -s .)
 fi
 
-echo "{\"important_modified\": \"$IMPORTANT_MODIFIED\", \"prediction_modified\": \"$PREDICTION_MODIFIED\", \"rest_exchanges\": $rest_exchanges_json, \"ws_exchanges\": $ws_exchanges_json, \"prediction_exchanges\": $prediction_exchanges_json}"
+echo "{\"important_modified\": \"$IMPORTANT_MODIFIED\", \"prediction_modified\": \"$PREDICTION_MODIFIED\", \"cangjie_modified\": \"$CANGJIE_MODIFIED\", \"rest_exchanges\": $rest_exchanges_json, \"ws_exchanges\": $ws_exchanges_json, \"prediction_exchanges\": $prediction_exchanges_json}"

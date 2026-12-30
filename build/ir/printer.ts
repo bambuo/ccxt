@@ -1,8 +1,8 @@
-// Clean extension interface for all IR language printers (Python, PHP, Go, Java, C#, Rust).
+// Clean extension interface for all IR language printers (Python, PHP, Go, Java, C#, Rust, Cangjie).
 
 import type { IRComment, IRComments, IRModule } from './types.js';
 
-export type IRTargetLang = 'python' | 'php' | 'go' | 'java' | 'csharp' | 'rust';
+export type IRTargetLang = 'python' | 'php' | 'go' | 'java' | 'csharp' | 'rust' | 'cangjie';
 
 export interface IRPrintOptions {
     /** Emit async (default true) or sync exchange output. */
@@ -13,6 +13,13 @@ export interface IRPrintOptions {
     includeImports?: boolean;
     /** Override exchange class namespace / package when needed. */
     namespace?: string;
+    /** Override the printed class name (an abstract API module printed as `<Exchange>Api`). */
+    className?: string;
+    /** Override the printed superclass name (the same module's parent is the base `Exchange`). */
+    superClassName?: string;
+    /** Hand-written Cangjie base overloads (parameter + return Cangjie types), scraped by the
+     * Cangjie driver off the runtime base — cangjie-only, other printers ignore it. */
+    baseMethodSigs?: import('./printers/cangjie/context.js').CjBaseSigs;
     /** Indentation unit (default 4 spaces). */
     indentUnit?: string;
     /** Omit return type annotations on methods with parameters (used for base Exchange/PredictionExchange). */

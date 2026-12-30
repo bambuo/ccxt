@@ -207,6 +207,7 @@ The contents of the repository are structured as follows:
 /examples/php              # ...
 /examples/py               # ...
 /java/examples/            # Java examples (Gradle module)
+/cangjie/                  # Cangjie backend: hand-written runtime in src/, generated exchanges (gitignored), tests/, scripts/
 /exchanges.cfg             # custom bundle config for including only the exchanges you need
 /package.json              # npm package file, version single-sourced into pyproject.toml and other files via `npm run vss`
 /pyproject.toml            # metadata and build config (pip/setuptools) for the ccxt package in Python
@@ -216,7 +217,7 @@ The contents of the repository are structured as follows:
 
 ### Multilanguage Support
 
-The ccxt library is available in several different languages (TypeScript, JavaScript, Python, PHP, C#, Go, Java and Rust). We encourage developers to design *portable* code, so that a single-language user could read the code in other languages and understand it easily. This helps the adoption of the library. The main goal is to provide a generalized, unified, consistent and robust interface to as many existing cryptocurrency exchanges as possible.
+The ccxt library is available in several different languages (TypeScript, JavaScript, Python, PHP, C#, Go, Java, Rust and Cangjie). We encourage developers to design *portable* code, so that a single-language user could read the code in other languages and understand it easily. This helps the adoption of the library. The main goal is to provide a generalized, unified, consistent and robust interface to as many existing cryptocurrency exchanges as possible.
 
 At first, all language-specific versions were developed in parallel, but separately from each other. But when it became too hard to maintain and keep the code consistent among all supported languages we have decided to switch to what we call a *source/generated* process. There is now a single source version in one language, that is TypeScript. Other language-specific versions are syntactically derived (transpiled, generated) automatically from the source version. But it doesn't mean that you have to be a TS or a JS coder to contribute. The portability principle allows Python and PHP devs to effectively participate in developing the source version as well.
 
@@ -228,8 +229,9 @@ The module entry points are:
 - `./dist/ccxt.browser.js` for the browser bundle
 - `./ccxt.php` for PHP
 - `./java/lib/src/main/java/io/github/ccxt/` for Java
+- `./cangjie/` (package `ccxt`, staticlib via `cjpm.toml`) for Cangjie; see `cangjie/README.md`
 
-Generated versions and docs are transpiled from the source `ts/src` folder by the `npm run build` command.
+Generated versions and docs are transpiled from the source `ts/src` folder by the `npm run build` command (Cangjie has its own `npm run transpileCJRest` / `transpileCJPro` stages and is not committed back).
 
 ### Base WS Runtime Changes Require Their Mirrors
 
@@ -237,9 +239,9 @@ The files under `ts/src/base/ws/` (caches, orderbooks, futures, client plumbing)
 
 | ts source | mirrors |
 |---|---|
-| `ts/src/base/ws/Cache.ts` | `python/ccxt/async_support/base/ws/cache.py`, `php/pro/ArrayCache*.php`, `cs/ccxt/ws/ArrayCache.cs`, `go/v4/exchange_cache.go`, `java/lib/src/main/java/io/github/ccxt/ws/ArrayCache.java` |
-| `ts/src/base/ws/OrderBook.ts` + `OrderBookSide.ts` | `python/ccxt/async_support/base/ws/order_book*.py`, `php/pro/OrderBook*.php` + `Asks/Bids`, `cs/ccxt/ws/OrderBook*.cs`, `go/v4/exchange_ws_orderbook*.go`, `java/lib/src/main/java/io/github/ccxt/ws/*OrderBook*.java` |
-| `ts/src/base/ws/Future.ts` / `Client.ts` | the per-language `Future` / client files (`php/pro/Future.php`, `php/pro/ClientTrait.php`, `cs/ccxt/ws/Future.cs`, ...) |
+| `ts/src/base/ws/Cache.ts` | `python/ccxt/async_support/base/ws/cache.py`, `php/pro/ArrayCache*.php`, `cs/ccxt/ws/ArrayCache.cs`, `go/v4/exchange_cache.go`, `java/lib/src/main/java/io/github/ccxt/ws/ArrayCache.java`, `cangjie/src/ws_cache.cj` |
+| `ts/src/base/ws/OrderBook.ts` + `OrderBookSide.ts` | `python/ccxt/async_support/base/ws/order_book*.py`, `php/pro/OrderBook*.php` + `Asks/Bids`, `cs/ccxt/ws/OrderBook*.cs`, `go/v4/exchange_ws_orderbook*.go`, `java/lib/src/main/java/io/github/ccxt/ws/*OrderBook*.java`, `cangjie/src/ws_orderbook.cj` |
+| `ts/src/base/ws/Future.ts` / `Client.ts` | the per-language `Future` / client files (`php/pro/Future.php`, `php/pro/ClientTrait.php`, `cs/ccxt/ws/Future.cs`, `cangjie/src/{ws_future,ws_client,ws_net}.cj`, ...) |
 
 Two rules:
 
@@ -311,6 +313,15 @@ These Java base classes and files are not transpiled:
 - `java/lib/src/main/java/io/github/ccxt/base/*`
 - `java/lib/src/main/java/io/github/ccxt/ws/*`
 - `java/lib/src/main/java/io/github/ccxt/Exchange.java`
+
+#### Cangjie
+
+Derived classes are transpiled from TS into Cangjie by `build/cangjieTranspiler.ts` + `build/ir/printers/cangjie*`:
+
+- `ts/src/[_a-z].ts` → `cangjie/src/[a-z]*.cj` (REST), `ts/src/pro/[a-z].ts` → `cangjie/src/[a-z]*_pro.cj` (Pro/WS)
+- `ts/src/abstract/[a-z].ts` → `cangjie/src/[a-z]*_api.cj`
+
+Everything under `cangjie/src/` except the hand-written whitelist (listed in `cangjie/scripts/runtime-files.txt` plus `selftest.cj`) is generated and gitignored; do not commit it. Hand-written files include `exchange_base.cj`, `runtime.cj`, `precise.cj`, `json.cj`, `http.cj`, crypto helpers and `ws_*.cj`. Offline tests live in `cangjie/tests/test_runner.cj` + `cangjie/scripts/*`; see `cangjie/README.md`.
 
 #### Typescript
 
@@ -958,7 +969,7 @@ They include the base tests (precision, crypto, orderbook, etc) and static (requ
 
 These tests are located in the folder `ts/src/test/base/functions/`; most of their content is automatically transpilable to every language; therefore, the same code conventions apply.
 
-You can run them by doing: `npm run test-base` and `npm run-test-ws`
+You can run them by doing: `npm run test-base` and `npm run test-base-ws`; the Cangjie backend has `npm run test-cangjie` (printer/IR), `npm run test-cangjie-selftest` / `npm run test-base-rest-cangjie` (runtime selftest / `--baseTests`), `npm run test-cangjie-offline` (static request/response fixtures for the representative set bitstamp/coinbase/kraken, overridable with exchange ids or `CANGJIE_OFFLINE_EXCHANGES`) and `npm run id-tests-cangjie` (`--idTests` brokerId checks for bit2me/bybit/coinbase/cryptocom, overridable with `CANGJIE_ID_EXCHANGES`). Live public unified-method tests run with `node run-tests --cangjie <exchange>` (no static flags; `bash cangjie/scripts/test-runner.sh <exchange>`); `npm run ti-cangjie -- <exchange> --requestTests/--responseTests` runs one exchange's static fixtures.
 
 Static tests are also offline but they work differently because they emulate a unified ccxt call (createOrder/fetchTickers/etc)  and they mock the server's response and/or assert the validity of the generated HTTP request.
 
@@ -1059,8 +1070,10 @@ node run-tests
 You can restrict tests to a specific language, a particular exchange or symbol:
 
 ```
-node run-tests [--js] [--python] [--python-async] [--php] [--php-async] [exchange] [symbol]
+node run-tests [--js] [--python] [--python-async] [--php] [--php-async] [--csharp] [--go] [--java] [--rust] [--cangjie] [exchange] [symbol]
 ```
+
+The Cangjie lane supports static fixtures (`--request --response`), live public unified-method tests (no static flags), brokerId tests (`--idTests`) and base tests (`--baseTests`): e.g. `node run-tests --cangjie --request --response bitstamp`, `node run-tests --cangjie bitstamp`, `node run-tests --cangjie bit2me --idTests`. WebSocket watch* live tests remain manual for now.
 
 The `node run-tests exchangename` will try 5 tests: `js`, `python`, `python-async`, `php`, `php-async`. You can control that like so:
 

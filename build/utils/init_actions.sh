@@ -3,6 +3,7 @@ OUTPUT=$(./build/utils/check_modified_files.sh | tr -d '\n')
 # echo "1"
 IMPORTANT_MODIFIED=$(echo "$OUTPUT" | jq -r '.important_modified')
 PREDICTION_MODIFIED=$(echo "$OUTPUT" | jq -r '.prediction_modified')
+CANGJIE_MODIFIED=$(echo "$OUTPUT" | jq -r '.cangjie_modified')
 # echo "2"
 REST_FILES=$(echo "$OUTPUT" | jq -r '.rest_exchanges | join(" ")')
 WS_FILES=$(echo "$OUTPUT" | jq -r '.ws_exchanges | join(" ")')
@@ -10,6 +11,7 @@ PREDICTION_FILES=$(echo "$OUTPUT" | jq -r '.prediction_exchanges | join(" ")')
 # echo "4"
 echo "important_modified=$IMPORTANT_MODIFIED" >> $GITHUB_ENV
 echo "prediction_modified=$PREDICTION_MODIFIED" >> $GITHUB_ENV
+echo "cangjie_modified=$CANGJIE_MODIFIED" >> $GITHUB_ENV
 # echo "5"
 echo "rest_files=$REST_FILES" >> $GITHUB_ENV
 # echo "6"

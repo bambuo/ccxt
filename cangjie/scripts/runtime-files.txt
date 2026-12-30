@@ -1,0 +1,29 @@
+# Canonical hand-written Cangjie runtime sources (paths relative to cangjie/src).
+# Single source of truth for cangjie/scripts/*.sh. Update this file when runtime files are added.
+dict.cj
+errors.cj
+runtime.cj
+extensions.cj
+precise.cj
+json.cj
+http.cj
+ws_future.cj
+ws_net.cj
+ws_client.cj
+ws_cache.cj
+ws_orderbook.cj
+mexc_proto.cj
+crypto.cj
+ethabi.cj
+keypem.cj
+p256.cj
+msgpack.cj
+starknet.cj
+dydx_proto.cj
+keycrypt.cj
+field.cj
+fiat_scalar.cj
+scalar.cj
+point.cj
+ed25519.cj
+exchange_base.cj
