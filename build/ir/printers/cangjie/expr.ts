@@ -200,7 +200,7 @@ export function coerce(ctx: CangjiePrintContext, r: ExprResult, targetCj: string
         if (elem === 'String') return `${RT.asStrArr}(${base(r.code, r)})`;
         return `${RT.asArr}(${base(r.code, r)})`;
     }
-    if (targetCj === RT.dictType && isListCj(from)) return `${RT.asDict}(${base(r.code, r)})`;
+    if (targetCj === RT.dictType && isListCj(from)) return `ListParams(${anyListOf(base(r.code, r), from)})`;
     if (isOptionCj(targetCj)) return coerce(ctx, r, targetCj.slice(1), asBase);
     if (from === 'Int64' && targetCj === 'Float64') return floatOperand(r);
     if (from === 'Float64' && targetCj === 'Int64') return `${RT.toInt}(${r.code})`;
@@ -406,6 +406,9 @@ function compareExpr(ctx: CangjiePrintContext, e: Extract<IRExpr, { kind: 'compa
         const r = printExpr(ctx, left.kind === 'nullLit' ? right : left);
         const isEq = cmpOp === 'eq';
         if (isOptionCj(r.cjType)) return bool(`${base(r.code, r)}.${isEq ? 'isNone()' : 'isSome()'}`);
+        // safeNumber2/parseNumber answer Float64 with NaN as the TS `undefined` sentinel for a
+        // missing value (Cangjie cannot carry a bare `undefined` in a Float64 slot).
+        if (r.cjType === 'Float64') return bool(isEq ? `${base(r.code, r)}.isNaN()` : `!${base(r.code, r)}.isNaN()`);
         if (r.cjType === ANY) return bool(`${isEq ? '' : '!'}${RT.isNull}(${r.code})`);
         return bool(isEq ? 'false' : 'true');
     }
@@ -955,7 +958,9 @@ function typeCheckExpr(ctx: CangjiePrintContext, e: Extract<IRExpr, { kind: 'typ
         const name = classRef(e.className!);
         check = r.cjType === ANY ? `${r.code} is ${name}` : (r.cjType === name ? 'true' : 'false');
     } else if (e.check === 'isArray') {
-        check = r.cjType === ANY ? `${RT.isArr}(${r.code})` : (isListCj(r.cjType) ? 'true' : 'false');
+        // A Dict-typed value may be a ListParams runtime array (implicit API list bodies /
+        // `params` in sign(), where TS annotations say Dict but runtime values can be lists).
+        check = r.cjType === ANY ? `${RT.isArr}(${r.code})` : (isListCj(r.cjType) ? 'true' : (r.cjType === RT.dictType ? `${RT.isArr}(${r.code})` : 'false'));
     } else {
         // Cangjie `is` needs an Any operand; a statically known type answers without a check.
         // An Option widens through a function — `x ?? NULL` directly under `is` has no Any
@@ -1025,6 +1030,9 @@ export function printExpr(ctx: CangjiePrintContext, e: IRExpr, hint?: IRType): E
         return dictLitExpr(ctx, e);
     case 'varRef': {
         const binding = ctx.lookupVar(e.name);
+        if (binding !== undefined && ctx.forcedCjTypeOf(e.name) !== undefined) {
+            return { code: binding.cjName, cjType: binding.declCj, atomic: true };
+        }
         const readCj = cjType(e.type);
         if (binding === undefined) {
             // A class name used as a value (`describe()`'s `exceptions` dict holds error classes):

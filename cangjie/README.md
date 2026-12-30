@@ -83,7 +83,10 @@ bash cangjie/scripts/test-runner.sh bitstamp
 node run-tests --cangjie bitstamp
 node run-tests --cangjie kraken BTC/USDT
 
-# Offline brokerId (--idTests) tests: bit2me, bybit, coinbase, cryptocom
+# Offline brokerId (--idTests) tests: all 30 official brokerId exchanges
+# (binance okx cryptocom bybit kucoin kucoinfutures bitget mexc htx woo bingx phemex
+#  blofin hyperliquid coinbaseinternational coinbase woofipro xt paradex hashkey
+#  cryptomus derive modetrade backpack toobit weex foxbit bithumb extended bit2me)
 bash cangjie/scripts/test-runner.sh --idTests
 npm run id-tests-cangjie
 node run-tests --cangjie bit2me --idTests
@@ -105,7 +108,7 @@ Environment variables: `CJC` (compiler path), `CANGJIE_HOME`, `CJ_OUT` (override
 directory for any script), `CJ_TEST_OUT` (dispatch/binaries for `test-runner.sh`, default
 `cangjie/target/tests`), `JOBS` (default parallelism of `build-all.sh`),
 `CANGJIE_OFFLINE_EXCHANGES` (representative fixture set, default `bitstamp coinbase kraken`),
-`CANGJIE_ID_EXCHANGES` (default `bit2me bybit coinbase cryptocom`),
+`CANGJIE_ID_EXCHANGES` (default all 30 official brokerId exchanges: `binance okx cryptocom bybit kucoin kucoinfutures bitget mexc htx woo bingx phemex blofin hyperliquid coinbaseinternational coinbase woofipro xt paradex hashkey cryptomus derive modetrade backpack toobit weex foxbit bithumb extended bit2me`),
 `CJ_ALLOW_VERSION_MISMATCH=1` (skip the cjc version assertion).
 
 - Printer / IR unit tests: `npm run test-cangjie` (`test.cangjie-printer.ts` +
@@ -125,10 +128,14 @@ directory for any script), `CJ_TEST_OUT` (dispatch/binaries for `test-runner.sh`
   OHLCV/currencies/status/time structures (with retries, NotSupported skips and the same
   `[INFO] TESTING ...` / `TESTING DONE|FAILED` progress markers as `tests.ts`). Verified live on
   bitstamp, coinbase and kraken.
-- `--idTests` verifies brokerId injection offline for bit2me (`clientOrderId: CCXT-...` + custom
-  clientOrderId), coinbase (`client_order_id: ccxt...`), bybit (`Referer: CCXT` header) and
-  cryptocom (`params.broker_id: CCXT`); `--baseTests` routes to the runtime selftest and emits
-  the base-test success markers.
+- `--idTests` verifies brokerId injection offline for all 30 official brokerId exchanges
+  (bit2me, binance, okx, bybit, coinbase, cryptocom, kucoin, kucoinfutures, bitget, mexc, htx,
+  woo, bingx, phemex, blofin, hyperliquid, coinbaseinternational, woofipro, xt, paradex, hashkey,
+  cryptomus, derive, modetrade, backpack, toobit, weex, foxbit, bithumb, extended) — client order
+  id prefixes, Referer/partner/source headers, request body fields (`params.broker_id`,
+  `order_tag`, `brokerId`, `media`, `tag`, `referral_code`, ...) and the full Binance spot/swap/
+  option/implicit API matrix; `--baseTests` routes to the runtime selftest and emits the
+  base-test success markers.
 - Per-exchange type check / staticlib build compiles the runtime list + the exchange's full
   inheritance chain (`*_api.cj`, `*.cj`, and `*_pro.cj` closure for pro).
 - Live smoke is manual only (earlier smoke runs verified these against public WS endpoints):
@@ -173,13 +180,14 @@ for static request/response fixtures, live public unified methods and `--idTests
 - Covered offline: printer/IR unit tests, runtime selftest (+ `--baseTests` wrapper), official
   static request/response fixtures for the representative set (bitstamp/coinbase/kraken; the
   dispatcher accepts other exchange ids as they are made compatible), brokerId (`--idTests`) for
-  bit2me/bybit/coinbase/cryptocom, and per-exchange REST/Pro compile gates (smoke set on scoped
-  PRs, all 106 REST + 78 Pro exchanges on full builds).
+  all 30 official brokerId exchanges, and per-exchange REST/Pro compile gates (smoke set on scoped
+  PRs, all 106 REST + 78 Pro exchanges on full builds); `.github/workflows/cangjie.yml` runs the
+  static fixture + full brokerId suites on every Cangjie run.
 - Covered live (manual/smoke): public unified-method suite (`loadMarkets` + fetch* subset) on
   bitstamp, coinbase and kraken, plus the Cangjie Pro WS smoke exchanges listed above.
-- Not yet covered: the remaining `--idTests` brokerId exchanges (26 of 30), the full
-  `ts/src/test/base/**` suite beyond the runtime selftest, static WS frame fixtures, the rest of
-  the 90+ fixture exchanges in the static request/response lane, and any automated live lane.
+- Not yet covered: the full `ts/src/test/base/**` suite beyond the runtime selftest, static WS
+  frame fixtures, the rest of the 90+ fixture exchanges in the static request/response lane, and
+  any automated live lane.
 
 ## WebSocket / Pro runtime notes
 

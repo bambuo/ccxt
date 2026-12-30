@@ -53,7 +53,7 @@ if [ "$HAS_BASE" = true ]; then
 fi
 
 if [ "$HAS_ID" = true ] && [ -z "$EXCHANGE_ID" ]; then
-    read -r -a IDS <<< "${CANGJIE_ID_EXCHANGES:-bit2me bybit coinbase cryptocom}"
+    read -r -a IDS <<< "${CANGJIE_ID_EXCHANGES:-binance okx cryptocom bybit kucoin kucoinfutures bitget mexc htx woo bingx phemex blofin hyperliquid coinbaseinternational coinbase woofipro xt paradex hashkey cryptomus derive modetrade backpack toobit weex foxbit bithumb extended bit2me}"
     ID_FAILED=0
     for id in "${IDS[@]}"; do
         if ! bash "$SCRIPT_DIR/test-runner.sh" "$id" "${RUN_ARGS[@]}"; then

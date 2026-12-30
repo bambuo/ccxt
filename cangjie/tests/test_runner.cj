@@ -1142,12 +1142,58 @@ func TestRunUnifiedTests(exchangeId: String, symbolOverride: ?String, root: Stri
 // Broker-id tests (offline; subclass of tests.ts runBrokerIdTests)
 // ---------------------------------------------------------------------------
 
-func TestOptionBrokerId(exchange: Exchange, expected: String, label: String): Unit {
-    let actual = exchange.safeString(exchange.options, "brokerId", None)
-    if (let Some(broker) <- actual) {
-        TestRequire(broker == expected, "${label}: options.brokerId is '${broker}', expected '${expected}'")
+func TestOptionsString(options: Dict, keys: ArrayList<String>, expected: String, label: String): Unit {
+    var current: Any = options
+    var missing = false
+    for (key in keys) {
+        if (let Some(d) <- (current as Dict)) {
+            current = d.jsGet(key)
+        } else {
+            missing = true
+            break
+        }
+    }
+    let path = keys.jsJoin(".")
+    if (missing) {
+        TestRequire(false, "${label}: options.${path} is missing")
+    } else if (let Some(value) <- (current as String)) {
+        TestRequire(value == expected, "${label}: options.${path} is '${value}', expected '${expected}'")
     } else {
-        TestRequire(false, "${label}: options.brokerId is missing")
+        TestRequire(false, "${label}: options.${path} is missing or not a string")
+    }
+}
+
+func TestOptionBrokerId(exchange: Exchange, expected: String, label: String): Unit {
+    TestOptionsString(exchange.options, ArrayList<String>(["brokerId"]), expected, label)
+}
+
+func TestOptionsMatchesDescribe(exchange: Exchange, keys: ArrayList<String>, label: String): Unit {
+    var expected: Any = exchange.describe()
+    if (let Some(root) <- (expected as Dict)) { expected = root.jsGet("options") } else { expected = NULL }
+    var actual: Any = exchange.options
+    var missing = false
+    for (key in keys) {
+        if (let Some(d) <- (expected as Dict)) { expected = d.jsGet(key) } else { missing = true; break }
+    }
+    for (key in keys) {
+        if (let Some(d) <- (actual as Dict)) { actual = d.jsGet(key) } else { missing = true; break }
+    }
+    let path = keys.jsJoin(".")
+    if (missing) {
+        TestRequire(false, "${label}: options.${path} or describe.${path} is missing")
+        return
+    }
+    let expectedText: ?String = if (let Some(s) <- (expected as String)) { Some(s) } else { None }
+    let actualText: ?String = if (let Some(s) <- (actual as String)) { Some(s) } else { None }
+    if (let Some(exp) <- expectedText) {
+        TestRequire(exp.size > 0, "${label}: describe.${path} is empty")
+        if (let Some(act) <- actualText) {
+            TestRequire(act == exp, "${label}: options.${path} does not match describe.${path}")
+        } else {
+            TestRequire(false, "${label}: options.${path} is missing")
+        }
+    } else {
+        TestRequire(false, "${label}: describe.${path} is missing")
     }
 }
 
@@ -1159,10 +1205,18 @@ func TestInvokeAndCapture(harness: TestHarness, method: String, args: ArrayList<
     exchange.enableFetchMock = true
     exchange.fetchMockByUrl = None
     exchange.fetchMockResponse = NULL
+    var errorText: ?String = None
+    var wasNotSupported = false
     try {
         harness.invoke(method, args)
-    } catch (_: Exception) {
-        // expected: mock response parsing fails after sign() has recorded the request
+    } catch (e: NotSupported) {
+        wasNotSupported = true
+        errorText = Some(e.toString())
+    } catch (e: Exception) {
+        errorText = Some(e.toString())
+        if (e.toString().jsIndexOf("NotSupported") >= 0) {
+            wasNotSupported = true
+        }
     } finally {
         exchange.enableFetchMock = false
         exchange.fetchMockByUrl = None
@@ -1171,23 +1225,96 @@ func TestInvokeAndCapture(harness: TestHarness, method: String, args: ArrayList<
     let out = ArrayList<Any>()
     out.add(OptToAny(exchange.last_request_body))
     out.add(OptToAny(exchange.last_request_headers))
+    out.add(OptToAny(exchange.last_request_url))
+    out.add(OptToAny(errorText))
+    out.add(wasNotSupported)
     out
 }
 
-func TestParseBodyDict(rawBody: Any): Dict {
+func TestOrderArgs(symbol: String, typeStr: String, side: String, amount: Float64, price: ?Float64, params: Dict): ArrayList<Any> {
+    let args = ArrayList<Any>()
+    args.add(symbol)
+    args.add(typeStr)
+    args.add(side)
+    args.add(amount)
+    args.add(OptToAny(price))
+    args.add(params)
+    args
+}
+
+func TestCaptureOrder(harness: TestHarness, symbol: String, typeStr: String, side: String, amount: Float64, price: ?Float64, params: Dict): ArrayList<Any> {
+    TestInvokeAndCapture(harness, "createOrder", TestOrderArgs(symbol, typeStr, side, amount, price, params))
+}
+
+func TestParseBodyAny(rawBody: Any): Any {
     if (IsNull(rawBody)) { return Dict() }
     if (let Some(text) <- (rawBody as String)) {
         let trimmed = text.trim()
-        if (trimmed.startsWith("{")) {
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
             try {
-                let parsed = JsonParse(trimmed)
-                if (let Some(d) <- (parsed as Dict)) { return d }
+                return JsonParse(trimmed)
             } catch (_: Exception) { }
         }
         return TestUrlencodedToDict(Some(trimmed))
     }
-    if (let Some(d) <- (rawBody as Dict)) { return d }
+    rawBody
+}
+
+func TestParseBodyDict(rawBody: Any): Dict {
+    let parsed = TestParseBodyAny(rawBody)
+    if (let Some(d) <- (parsed as Dict)) { return d }
+    if (let Some(list) <- TestAsArrayListValue(parsed)) {
+        if (list.size > 0) {
+            if (let Some(d) <- (list[0] as Dict)) { return d }
+        }
+    }
     Dict()
+}
+
+func TestParseBodyList(rawBody: Any): ArrayList<Any> {
+    let listOpt = TestAsArrayListValue(TestParseBodyAny(rawBody))
+    if (let Some(list) <- listOpt) { return list }
+    ArrayList<Any>()
+}
+
+func TestQueryDict(urlAny: Any): Dict {
+    if (let Some(url) <- (urlAny as String)) {
+        let queryAt = url.jsIndexOf("?")
+        if (queryAt >= 0) {
+            return TestUrlencodedToDict(Some(url[queryAt + 1..url.size]))
+        }
+    }
+    Dict()
+}
+
+func TestCapturedHeaders(captured: ArrayList<Any>): Dict {
+    if (captured.size > 1) {
+        if (let Some(d) <- (captured[1] as Dict)) { return d }
+    }
+    Dict()
+}
+
+func TestRequireHeader(captured: ArrayList<Any>, key: String, expected: String, label: String): Unit {
+    let headers = TestCapturedHeaders(captured)
+    if (let Some(value) <- (headers.jsGet(key) as String)) {
+        TestRequire(value == expected, "${label}: header '${key}' is '${value}', expected '${expected}'")
+    } else {
+        TestRequire(false, "${label}: header '${key}' is missing (headers=${TestJsonDebug(headers)})")
+    }
+}
+
+func TestDictString(d: Dict, key: String): ?String {
+    if (let Some(value) <- (d.jsGet(key) as String)) { return Some(value) }
+    None
+}
+
+func TestRequireFieldEquals(rawBody: Any, field: String, expected: String, label: String): Unit {
+    let request = TestParseBodyDict(rawBody)
+    if (let Some(value) <- TestDictString(request, field)) {
+        TestRequire(value == expected, "${label}: '${field}' is '${value}', expected '${expected}'")
+    } else {
+        TestRequire(false, "${label}: '${field}' is missing (body=${TestJsonDebug(request)})")
+    }
 }
 
 func TestRequirePrefix(value: ?String, prefix: String, label: String): Unit {
@@ -1196,6 +1323,79 @@ func TestRequirePrefix(value: ?String, prefix: String, label: String): Unit {
     } else {
         TestRequire(false, "${label}: value is missing")
     }
+}
+
+func TestRequireFieldPrefix(rawBody: Any, field: String, prefix: String, label: String): Unit {
+    let request = TestParseBodyDict(rawBody)
+    TestRequirePrefix(TestDictString(request, field), prefix, label)
+}
+
+func TestRepeatText(part: String, count: Int64): String {
+    var out = ""
+    for (i in 0..count) {
+        out = out + part
+    }
+    out
+}
+
+func TestDummyHex64(): String {
+    TestRepeatText("01", 32)
+}
+
+func TestDummyHexAddress(): String {
+    "0x" + TestRepeatText("01", 32)
+}
+
+func TestDummyPrivateKeyHex(): String {
+    TestRepeatText("01", 32)
+}
+
+func TestDummyPrivateKeyPrefixed(): String {
+    "0x" + TestDummyPrivateKeyHex()
+}
+
+func TestDummyAddress(): String {
+    "0x" + TestRepeatText("01", 20)
+}
+
+func TestOptionsBool(options: Dict, key: String, expected: Bool, label: String): Unit {
+    let raw = options.jsGet(key)
+    if (let Some(value) <- (raw as Bool)) {
+        TestRequire(value == expected, "${label}: options.${key} is ${value.toString()}, expected ${expected.toString()}")
+    } else {
+        TestRequire(false, "${label}: options.${key} is missing or not a bool")
+    }
+}
+
+func TestOneArg(value: Any): ArrayList<Any> {
+    let out = ArrayList<Any>()
+    out.add(value)
+    out
+}
+
+func TestCaptureCreateOrders(harness: TestHarness, orders: ArrayList<Any>): ArrayList<Any> {
+    let args = ArrayList<Any>()
+    args.add(orders)
+    args.add(Dict())
+    TestInvokeAndCapture(harness, "createOrders", args)
+}
+
+func TestRowDict(value: Any): Dict {
+    if (let Some(d) <- (value as Dict)) { return d }
+    if (let Some(text) <- (value as String)) {
+        try {
+            let parsed = JsonParse(text)
+            if (let Some(d) <- (parsed as Dict)) { return d }
+        } catch (_: Exception) { }
+    }
+    Dict()
+}
+
+func TestBatchOrdersRows(rawBody: Any): ArrayList<Any> {
+    let request = TestParseBodyDict(rawBody)
+    let raw = request.jsGet("batchOrders")
+    if (let Some(list) <- TestAsArrayListValue(raw)) { return list }
+    ArrayList<Any>()
 }
 
 func TestIdBit2me(harness: TestHarness): Unit {
@@ -1284,6 +1484,410 @@ func TestIdCryptocom(harness: TestHarness): Unit {
     }
 }
 
+func TestIdBinanceImplicit(harness: TestHarness, method: String, params: Dict, field: String, prefix: String, label: String): Unit {
+    let captured = TestInvokeAndCapture(harness, method, TestOneArg(params))
+    TestRequireFieldPrefix(captured[0], field, prefix, label)
+}
+
+func TestIdBinanceImplicitBatch(harness: TestHarness, method: String, params: Dict, field: String, prefix: String, label: String): Unit {
+    let captured = TestInvokeAndCapture(harness, method, TestOneArg(params))
+    let rows = TestBatchOrdersRows(captured[0])
+    TestRequire(rows.size > 0, "${label}: no batchOrders rows captured (body=${TestJsonDebug(captured[0])})")
+    let first = TestRowDict(rows[0])
+    TestRequirePrefix(TestDictString(first, field), prefix, label)
+}
+
+func TestIdBinance(harness: TestHarness): Unit {
+    let exchange = harness.asExchange()
+    let spotId = "x-TKT5PX2F"
+    let swapId = "x-cvBPrNm9"
+    let inverseSwapId = "x-xcKtGhcu"
+    let spot = TestCaptureOrder(harness, "BTC/USDT", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireFieldPrefix(spot[0], "newClientOrderId", spotId, "binance spot clientOrderId")
+    let swap = TestCaptureOrder(harness, "BTC/USDT:USDT", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireFieldPrefix(swap[0], "newClientOrderId", swapId, "binance swap clientOrderId")
+    let inverseSwap = TestCaptureOrder(harness, "BTC/USD:BTC", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireFieldPrefix(inverseSwap[0], "newClientOrderId", inverseSwapId, "binance inverse swap clientOrderId")
+    exchange.extendExchangeOptions(Dict([("defaultType", "swap")]))
+    let swapNoSubType = TestCaptureOrder(harness, "BTC/USDT", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireFieldPrefix(swapNoSubType[0], "newClientOrderId", swapId, "binance defaultType swap without subType")
+    exchange.extendExchangeOptions(Dict([("defaultSubType", "linear")]))
+    let swapLinear = TestCaptureOrder(harness, "BTC/USDT", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireFieldPrefix(swapLinear[0], "newClientOrderId", swapId, "binance defaultType swap linear")
+    exchange.extendExchangeOptions(Dict([("defaultSubType", "inverse")]))
+    let swapInverse = TestCaptureOrder(harness, "BTC/USD", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireFieldPrefix(swapInverse[0], "newClientOrderId", inverseSwapId, "binance defaultType swap inverse")
+    exchange.extendExchangeOptions(Dict([("defaultType", "spot")]))
+    exchange.extendExchangeOptions(Dict([("defaultSubType", "linear")]))
+    let swapAlgo = TestCaptureOrder(harness, "BTC/USDT:USDT", "limit", "buy", 0.002, Some(102000.0), Dict([("triggerPrice", 101000.0)]))
+    TestRequireFieldPrefix(swapAlgo[0], "clientAlgoId", swapId, "binance swap conditional clientAlgoId")
+    let inverseAlgo = TestCaptureOrder(harness, "BTC/USD:BTC", "limit", "buy", 1.0, Some(20000.0), Dict([("triggerPrice", 21000.0)]))
+    TestRequireFieldPrefix(inverseAlgo[0], "clientAlgoId", inverseSwapId, "binance inverse swap conditional clientAlgoId")
+    let batchOrders = ArrayList<Any>()
+    batchOrders.add(Dict([("symbol", "BTC/USDT:USDT"), ("type", "limit"), ("side", "sell"), ("amount", 1.0), ("price", 100000.0)]))
+    batchOrders.add(Dict([("symbol", "BTC/USDT:USDT"), ("type", "market"), ("side", "buy"), ("amount", 1.0)]))
+    let batchCaptured = TestCaptureCreateOrders(harness, batchOrders)
+    let batchRows = TestBatchOrdersRows(batchCaptured[0])
+    TestRequire(batchRows.size == 2, "binance createOrders expected 2 batchOrders rows, got ${batchRows.size.toString()} (body=${TestJsonDebug(batchCaptured[0])})")
+    for (i in 0..batchRows.size) {
+        let row = TestRowDict(batchRows[i])
+        TestRequirePrefix(TestDictString(row, "newClientOrderId"), swapId, "binance createOrders row ${i.toString()} clientOrderId")
+    }
+    let linearConditional = ArrayList<Any>()
+    linearConditional.add(Dict([("symbol", "BTC/USDT:USDT"), ("type", "limit"), ("side", "buy"), ("amount", 1.0), ("price", 20000.0), ("params", Dict([("triggerPrice", 21000.0)]))]))
+    let linearConditionalCaptured = TestCaptureCreateOrders(harness, linearConditional)
+    let linearConditionalNotSupported = if (let Some(flag) <- (linearConditionalCaptured[4] as Bool)) { flag } else { false }
+    TestRequire(linearConditionalNotSupported, "binance createOrders linear conditional order must throw NotSupported")
+    let inverseConditional = ArrayList<Any>()
+    inverseConditional.add(Dict([("symbol", "BTC/USD:BTC"), ("type", "limit"), ("side", "buy"), ("amount", 1.0), ("price", 20000.0), ("params", Dict([("triggerPrice", 21000.0)]))]))
+    let inverseConditionalCaptured = TestCaptureCreateOrders(harness, inverseConditional)
+    let inverseConditionalNotSupported = if (let Some(flag) <- (inverseConditionalCaptured[4] as Bool)) { flag } else { false }
+    TestRequire(!inverseConditionalNotSupported, "binance createOrders inverse conditional order must not throw NotSupported")
+    let inverseConditionalRows = TestBatchOrdersRows(inverseConditionalCaptured[0])
+    TestRequire(inverseConditionalRows.size > 0, "binance createOrders inverse conditional order did not capture batchOrders")
+    let inverseConditionalRow = TestRowDict(inverseConditionalRows[0])
+    TestRequirePrefix(TestDictString(inverseConditionalRow, "newClientOrderId"), inverseSwapId, "binance createOrders inverse conditional clientOrderId")
+    let linearFuture = TestCaptureOrder(harness, "ETH/USDT:USDT-261225", "limit", "buy", 1.0, Some(2000.0), Dict())
+    TestRequireFieldPrefix(linearFuture[0], "newClientOrderId", swapId, "binance linear future clientOrderId")
+    let inverseFuture = TestCaptureOrder(harness, "ETH/USD:ETH-261225", "limit", "buy", 1.0, Some(2000.0), Dict())
+    TestRequireFieldPrefix(inverseFuture[0], "newClientOrderId", inverseSwapId, "binance inverse future clientOrderId")
+    let optionOrder = TestCaptureOrder(harness, "ETH/USDT:USDT-231229-800-C", "limit", "buy", 1.0, Some(100.0), Dict())
+    TestRequireFieldPrefix(optionOrder[0], "clientOrderId", inverseSwapId, "binance option clientOrderId")
+    TestIdBinanceImplicit(harness, "dapiPrivatePostOrder", Dict([("symbol", "ETHUSD_PERP"), ("side", "SELL"), ("type", "LIMIT"), ("quantity", "1"), ("price", "4100"), ("timeInForce", "GTC")]), "newClientOrderId", inverseSwapId, "binance implicit dapi order clientOrderId")
+    let dapiBatch = ArrayList<Any>()
+    dapiBatch.add(Dict([("symbol", "ETHUSD_PERP"), ("side", "SELL"), ("type", "LIMIT"), ("quantity", "1"), ("price", "4100"), ("timeInForce", "GTC")]))
+    TestIdBinanceImplicitBatch(harness, "dapiPrivatePostBatchOrders", Dict([("batchOrders", dapiBatch)]), "newClientOrderId", inverseSwapId, "binance implicit dapi batch clientOrderId")
+    TestIdBinanceImplicit(harness, "fapiPrivatePostAlgoOrder", Dict([("symbol", "ETHUSDT"), ("side", "SELL"), ("type", "STOP"), ("algoType", "CONDITIONAL"), ("quantity", "1"), ("price", "4100"), ("triggerPrice", "4200"), ("timeInForce", "GTC")]), "clientAlgoId", swapId, "binance implicit fapi algo clientAlgoId")
+    TestIdBinanceImplicit(harness, "papiPostUmOrder", Dict([("symbol", "ETHUSDT"), ("side", "SELL"), ("type", "LIMIT"), ("quantity", "1"), ("price", "4100"), ("timeInForce", "GTC")]), "newClientOrderId", swapId, "binance implicit papi um order clientOrderId")
+    TestIdBinanceImplicit(harness, "papiPostCmOrder", Dict([("symbol", "ETHUSD_PERP"), ("side", "SELL"), ("type", "LIMIT"), ("quantity", "1"), ("price", "4100"), ("timeInForce", "GTC")]), "newClientOrderId", inverseSwapId, "binance implicit papi cm order clientOrderId")
+    TestIdBinanceImplicit(harness, "papiPostMarginOrder", Dict([("symbol", "BTCUSDT"), ("side", "BUY"), ("type", "LIMIT"), ("quantity", "0.001"), ("price", "20000"), ("timeInForce", "GTC")]), "newClientOrderId", spotId, "binance implicit papi margin order clientOrderId")
+    TestIdBinanceImplicit(harness, "sapiPostMarginOrder", Dict([("symbol", "BTCUSDT"), ("side", "BUY"), ("type", "LIMIT"), ("quantity", "0.001"), ("price", "20000"), ("timeInForce", "GTC")]), "newClientOrderId", spotId, "binance implicit sapi margin order clientOrderId")
+    TestIdBinanceImplicit(harness, "papiPostUmAlgoOrder", Dict([("symbol", "ETHUSDT"), ("side", "SELL"), ("algoType", "CONDITIONAL"), ("type", "STOP"), ("quantity", "1"), ("price", "4100"), ("triggerPrice", "4200"), ("timeInForce", "GTC")]), "clientAlgoId", swapId, "binance implicit papi um algo clientAlgoId")
+    TestIdBinanceImplicit(harness, "papiPostCmConditionalOrder", Dict([("symbol", "ETHUSD_PERP"), ("side", "SELL"), ("strategyType", "STOP"), ("quantity", "1"), ("price", "4100"), ("stopPrice", "4200"), ("timeInForce", "GTC")]), "newClientStrategyId", inverseSwapId, "binance implicit papi cm conditional newClientStrategyId")
+    TestIdBinanceImplicit(harness, "papiPostUmConditionalOrder", Dict([("symbol", "ETHUSDT"), ("side", "SELL"), ("strategyType", "STOP"), ("quantity", "1"), ("price", "4100"), ("stopPrice", "4200"), ("timeInForce", "GTC")]), "newClientStrategyId", swapId, "binance implicit papi um conditional newClientStrategyId")
+    TestIdBinanceImplicit(harness, "eapiPrivatePostOrder", Dict([("symbol", "ETH-231229-800-C"), ("side", "BUY"), ("type", "LIMIT"), ("quantity", "1"), ("price", "100")]), "clientOrderId", inverseSwapId, "binance implicit eapi order clientOrderId")
+    let eapiBatch = ArrayList<Any>()
+    eapiBatch.add(Dict([("symbol", "ETH-231229-800-C"), ("side", "BUY"), ("type", "LIMIT"), ("quantity", "1"), ("price", "100")]))
+    TestIdBinanceImplicitBatch(harness, "eapiPrivatePostBatchOrders", Dict([("batchOrders", eapiBatch)]), "clientOrderId", inverseSwapId, "binance implicit eapi batch clientOrderId")
+    TestIdBinanceImplicit(harness, "sapiPostEquityOrderPlace", Dict([("symbol", "AAPLUSDC"), ("side", "BUY"), ("orderType", "LIMIT"), ("quantity", "1"), ("price", "100"), ("timeInForce", "GTC")]), "clientOrderId", spotId, "binance implicit equity order clientOrderId")
+    TestIdBinanceImplicit(harness, "privatePostOrderListOco", Dict([("symbol", "BTCUSDT"), ("side", "SELL"), ("quantity", "0.001"), ("abovePrice", "110000"), ("aboveType", "LIMIT_MAKER"), ("belowType", "STOP_LOSS"), ("belowStopPrice", "95000")]), "listClientOrderId", spotId, "binance implicit oco listClientOrderId")
+    let ocoCaptured = TestInvokeAndCapture(harness, "privatePostOrderListOco", TestOneArg(Dict([("symbol", "BTCUSDT"), ("side", "SELL"), ("quantity", "0.001"), ("abovePrice", "110000"), ("aboveType", "LIMIT_MAKER"), ("belowType", "STOP_LOSS"), ("belowStopPrice", "95000")])))
+    let ocoRequest = TestParseBodyDict(ocoCaptured[0])
+    TestRequirePrefix(TestDictString(ocoRequest, "aboveClientOrderId"), spotId, "binance implicit oco aboveClientOrderId")
+    TestRequirePrefix(TestDictString(ocoRequest, "belowClientOrderId"), spotId, "binance implicit oco belowClientOrderId")
+    let otocoCaptured = TestInvokeAndCapture(harness, "privatePostOrderListOtoco", TestOneArg(Dict([("symbol", "BTCUSDT"), ("workingType", "LIMIT"), ("workingSide", "BUY"), ("workingPrice", "100000"), ("workingQuantity", "0.001"), ("pendingSide", "SELL"), ("pendingQuantity", "0.001"), ("pendingAboveType", "LIMIT_MAKER"), ("pendingAbovePrice", "110000"), ("pendingBelowType", "STOP_LOSS"), ("pendingBelowStopPrice", "95000")])))
+    let otocoRequest = TestParseBodyDict(otocoCaptured[0])
+    TestRequirePrefix(TestDictString(otocoRequest, "workingClientOrderId"), spotId, "binance implicit otoco workingClientOrderId")
+    TestRequirePrefix(TestDictString(otocoRequest, "pendingAboveClientOrderId"), spotId, "binance implicit otoco pendingAboveClientOrderId")
+    TestRequirePrefix(TestDictString(otocoRequest, "pendingBelowClientOrderId"), spotId, "binance implicit otoco pendingBelowClientOrderId")
+    let sapiOco = TestInvokeAndCapture(harness, "sapiPostMarginOrderOco", TestOneArg(Dict([("symbol", "BTCUSDT"), ("side", "SELL"), ("quantity", "0.001"), ("price", "110000"), ("stopPrice", "95000")])))
+    let sapiOcoRequest = TestParseBodyDict(sapiOco[0])
+    TestRequirePrefix(TestDictString(sapiOcoRequest, "limitClientOrderId"), spotId, "binance implicit sapi margin oco limitClientOrderId")
+    TestRequirePrefix(TestDictString(sapiOcoRequest, "stopClientOrderId"), spotId, "binance implicit sapi margin oco stopClientOrderId")
+    let papiOco = TestInvokeAndCapture(harness, "papiPostMarginOrderOco", TestOneArg(Dict([("symbol", "BTCUSDT"), ("side", "SELL"), ("quantity", "0.001"), ("price", "110000"), ("stopPrice", "95000")])))
+    let papiOcoRequest = TestParseBodyDict(papiOco[0])
+    TestRequirePrefix(TestDictString(papiOcoRequest, "listClientOrderId"), spotId, "binance implicit papi margin oco listClientOrderId")
+    TestRequirePrefix(TestDictString(papiOcoRequest, "limitClientOrderId"), spotId, "binance implicit papi margin oco limitClientOrderId")
+    TestRequirePrefix(TestDictString(papiOcoRequest, "stopClientOrderId"), spotId, "binance implicit papi margin oco stopClientOrderId")
+    let legacyOco = TestInvokeAndCapture(harness, "privatePostOrderOco", TestOneArg(Dict([("symbol", "BTCUSDT"), ("side", "SELL"), ("quantity", "0.001"), ("price", "110000"), ("stopPrice", "95000")])))
+    let legacyOcoRequest = TestParseBodyDict(legacyOco[0])
+    TestRequirePrefix(TestDictString(legacyOcoRequest, "listClientOrderId"), spotId, "binance implicit legacy oco listClientOrderId")
+    TestRequirePrefix(TestDictString(legacyOcoRequest, "limitClientOrderId"), spotId, "binance implicit legacy oco limitClientOrderId")
+    TestRequirePrefix(TestDictString(legacyOcoRequest, "stopClientOrderId"), spotId, "binance implicit legacy oco stopClientOrderId")
+    let otoParams = Dict([("symbol", "BTCUSDT"), ("workingType", "LIMIT"), ("workingSide", "BUY"), ("workingPrice", "100000"), ("workingQuantity", "0.001"), ("pendingType", "MARKET"), ("pendingSide", "SELL"), ("pendingQuantity", "0.001")])
+    let oto = TestInvokeAndCapture(harness, "privatePostOrderListOto", TestOneArg(otoParams))
+    let otoRequest = TestParseBodyDict(oto[0])
+    TestRequirePrefix(TestDictString(otoRequest, "listClientOrderId"), spotId, "binance implicit oto listClientOrderId")
+    TestRequirePrefix(TestDictString(otoRequest, "workingClientOrderId"), spotId, "binance implicit oto workingClientOrderId")
+    TestRequirePrefix(TestDictString(otoRequest, "pendingClientOrderId"), spotId, "binance implicit oto pendingClientOrderId")
+    let opo = TestInvokeAndCapture(harness, "privatePostOrderListOpo", TestOneArg(otoParams))
+    let opoRequest = TestParseBodyDict(opo[0])
+    TestRequirePrefix(TestDictString(opoRequest, "listClientOrderId"), spotId, "binance implicit opo listClientOrderId")
+    TestRequirePrefix(TestDictString(opoRequest, "workingClientOrderId"), spotId, "binance implicit opo workingClientOrderId")
+    TestRequirePrefix(TestDictString(opoRequest, "pendingClientOrderId"), spotId, "binance implicit opo pendingClientOrderId")
+    let opoco = TestInvokeAndCapture(harness, "privatePostOrderListOpoco", TestOneArg(Dict([("symbol", "BTCUSDT"), ("workingType", "LIMIT"), ("workingSide", "BUY"), ("workingPrice", "100000"), ("workingQuantity", "0.001"), ("pendingSide", "SELL"), ("pendingQuantity", "0.001"), ("pendingAboveType", "LIMIT_MAKER"), ("pendingAbovePrice", "110000"), ("pendingBelowType", "STOP_LOSS"), ("pendingBelowStopPrice", "95000")])))
+    let opocoRequest = TestParseBodyDict(opoco[0])
+    TestRequirePrefix(TestDictString(opocoRequest, "listClientOrderId"), spotId, "binance implicit opoco listClientOrderId")
+    TestRequirePrefix(TestDictString(opocoRequest, "workingClientOrderId"), spotId, "binance implicit opoco workingClientOrderId")
+    TestRequirePrefix(TestDictString(opocoRequest, "pendingAboveClientOrderId"), spotId, "binance implicit opoco pendingAboveClientOrderId")
+    TestRequirePrefix(TestDictString(opocoRequest, "pendingBelowClientOrderId"), spotId, "binance implicit opoco pendingBelowClientOrderId")
+    TestIdBinanceImplicit(harness, "privatePostOrderCancelReplace", Dict([("symbol", "BTCUSDT"), ("side", "BUY"), ("type", "LIMIT"), ("quantity", "0.001"), ("price", "20000"), ("timeInForce", "GTC"), ("cancelReplaceMode", "STOP_ON_FAILURE"), ("cancelOrderId", "12345")]), "newClientOrderId", spotId, "binance implicit cancel-replace newClientOrderId")
+}
+
+func TestIdOkx(harness: TestHarness): Unit {
+    let exchange = harness.asExchange()
+    let id = "6b9ad766b55dBCDE"
+    let spot = TestCaptureOrder(harness, "BTC/USDT", "limit", "buy", 1.0, Some(20000.0), Dict())
+    let spotList = TestParseBodyList(spot[0])
+    TestRequire(spotList.size > 0, "okx spot createOrder returned no body rows (body=${TestJsonDebug(spot[0])})")
+    let spotOrder = TestRowDict(spotList[0])
+    TestRequirePrefix(TestDictString(spotOrder, "clOrdId"), id, "okx spot clOrdId")
+    TestRequire(TestDictString(spotOrder, "tag") == Some(id), "okx spot tag is not '${id}'")
+    let swap = TestCaptureOrder(harness, "BTC/USDT:USDT", "limit", "buy", 1.0, Some(20000.0), Dict())
+    let swapList = TestParseBodyList(swap[0])
+    TestRequire(swapList.size > 0, "okx swap createOrder returned no body rows (body=${TestJsonDebug(swap[0])})")
+    let swapOrder = TestRowDict(swapList[0])
+    TestRequirePrefix(TestDictString(swapOrder, "clOrdId"), id, "okx swap clOrdId")
+    TestRequire(TestDictString(swapOrder, "tag") == Some(id), "okx swap tag is not '${id}'")
+}
+
+func TestIdBithumb(harness: TestHarness): Unit {
+    let exchange = harness.asExchange()
+    let current = TestCaptureOrder(harness, "BTC/KRW", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireHeader(current, "OPEN-API-PARTNER", "CCXT", "bithumb v2")
+    let legacy = TestCaptureOrder(harness, "BTC/KRW", "limit", "buy", 1.0, Some(20000.0), Dict([("generation", Int64(1))]))
+    TestRequireHeader(legacy, "OPEN-API-PARTNER", "CCXT", "bithumb legacy")
+    let ticker = TestInvokeAndCapture(harness, "fetchTicker", TestOneArg("BTC/KRW"))
+    TestRequireHeader(ticker, "OPEN-API-PARTNER", "CCXT", "bithumb public")
+}
+
+func TestIdExtended(harness: TestHarness): Unit {
+    let exchange = harness.asExchange()
+    exchange.privateKey = TestDummyPrivateKeyPrefixed()
+    exchange.options.add("account", Dict([("l2Key", TestDummyPrivateKeyPrefixed()), ("l2Vault", "123456")]))
+    TestOptionsBool(exchange.options, "builderFee", true, "extended")
+    TestOptionsString(exchange.options, ArrayList<String>(["builderId"]), "257624", "extended")
+    TestOptionsString(exchange.options, ArrayList<String>(["builderFeeRate"]), "0.0001", "extended")
+    let defaultOrder = TestCaptureOrder(harness, "BTC/USDC:USDC", "limit", "buy", 1.0, Some(20000.0), Dict())
+    let defaultRequest = TestParseBodyDict(defaultOrder[0])
+    TestRequire(TestDictString(defaultRequest, "builderId") == Some("257624"), "extended default builderId mismatch (body=${TestJsonDebug(defaultRequest)})")
+    TestRequire(TestDictString(defaultRequest, "builderFee") == Some("0.0001"), "extended default builderFee mismatch")
+    TestRequire(TestDictString(defaultRequest, "fee") == Some("0.0005"), "extended base fee mismatch")
+    let overrideOrder = TestCaptureOrder(harness, "BTC/USDC:USDC", "limit", "buy", 1.0, Some(20000.0), Dict([("builderFeeRate", "0.0002")]))
+    let overrideRequest = TestParseBodyDict(overrideOrder[0])
+    TestRequire(TestDictString(overrideRequest, "builderFee") == Some("0.0002"), "extended builderFee param override mismatch")
+    TestRequire(TestDictString(overrideRequest, "builderId") == Some("257624"), "extended builderId changed by builderFeeRate param")
+    TestRequire(!overrideRequest.contains("builderFeeRate"), "extended builderFeeRate param leaked into request")
+    exchange.setSandboxMode(true)
+    let sandboxOrder = TestCaptureOrder(harness, "BTC/USDC:USDC", "limit", "buy", 1.0, Some(20000.0), Dict())
+    let sandboxRequest = TestParseBodyDict(sandboxOrder[0])
+    TestRequire(!sandboxRequest.contains("builderId"), "extended sandbox attached builderId from options")
+    let sandboxExplicit = TestCaptureOrder(harness, "BTC/USDC:USDC", "limit", "buy", 1.0, Some(20000.0), Dict([("builderId", "999"), ("builderFeeRate", "0.0003")]))
+    let sandboxExplicitRequest = TestParseBodyDict(sandboxExplicit[0])
+    TestRequire(TestDictString(sandboxExplicitRequest, "builderId") == Some("999"), "extended sandbox builderId param mismatch")
+    TestRequire(TestDictString(sandboxExplicitRequest, "builderFee") == Some("0.0003"), "extended sandbox builderFee param mismatch")
+}
+
+func TestIdKucoin(harness: TestHarness): Unit {
+    let exchange = harness.asExchange()
+    exchange.options.add("uta", false)
+    TestOptionsString(exchange.options, ArrayList<String>(["partner", "spot", "id"]), "ccxt", "kucoin")
+    TestOptionsMatchesDescribe(exchange, ArrayList<String>(["partner", "spot", "key"]), "kucoin")
+    TestOptionsString(exchange.options, ArrayList<String>(["partner", "future", "id"]), "ccxtfutures", "kucoin")
+    TestOptionsMatchesDescribe(exchange, ArrayList<String>(["partner", "future", "key"]), "kucoin")
+    let spot = TestCaptureOrder(harness, "BTC/USDT", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireHeader(spot, "KC-API-PARTNER", "ccxt", "kucoin spot")
+    let spotUta = TestCaptureOrder(harness, "BTC/USDT", "limit", "buy", 1.0, Some(20000.0), Dict([("uta", true)]))
+    TestRequireHeader(spotUta, "KC-API-PARTNER", "ccxt", "kucoin spot uta")
+    let swap = TestCaptureOrder(harness, "BTC/USDT:USDT", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireHeader(swap, "KC-API-PARTNER", "ccxtfutures", "kucoin swap")
+    let swapUta = TestCaptureOrder(harness, "BTC/USDT:USDT", "limit", "buy", 1.0, Some(20000.0), Dict([("uta", true)]))
+    TestRequireHeader(swapUta, "KC-API-PARTNER", "ccxtfutures", "kucoin swap uta")
+}
+
+func TestIdKucoinfutures(harness: TestHarness): Unit {
+    let exchange = harness.asExchange()
+    TestOptionsString(exchange.options, ArrayList<String>(["partner", "future", "id"]), "ccxtfutures", "kucoinfutures")
+    TestOptionsMatchesDescribe(exchange, ArrayList<String>(["partner", "future", "key"]), "kucoinfutures")
+    exchange.options.add("uta", false)
+    let swap = TestCaptureOrder(harness, "BTC/USDT:USDT", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireHeader(swap, "KC-API-PARTNER", "ccxtfutures", "kucoinfutures swap")
+    exchange.options.add("uta", true)
+    let swapUta = TestCaptureOrder(harness, "BTC/USDT:USDT", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireHeader(swapUta, "KC-API-PARTNER", "ccxtfutures", "kucoinfutures swap uta")
+}
+
+func TestIdBitget(harness: TestHarness): Unit {
+    let exchange = harness.asExchange()
+    TestOptionsString(exchange.options, ArrayList<String>(["broker"]), "p4sve", "bitget")
+    let captured = TestCaptureOrder(harness, "BTC/USDT", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireHeader(captured, "X-CHANNEL-API-CODE", "p4sve", "bitget")
+}
+
+func TestIdMexc(harness: TestHarness): Unit {
+    let exchange = harness.asExchange()
+    TestOptionsString(exchange.options, ArrayList<String>(["broker"]), "CCXT", "mexc")
+    try { harness.invoke("loadMarkets", ArrayList<Any>()) } catch (_: Exception) { }
+    let captured = TestCaptureOrder(harness, "BTC/USDT", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireHeader(captured, "source", "CCXT", "mexc")
+}
+
+func TestIdHtx(harness: TestHarness): Unit {
+    let exchange = harness.asExchange()
+    let id = "AA03022abc"
+    let spot = TestCaptureOrder(harness, "BTC/USDT", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireFieldPrefix(spot[0], "client-order-id", id, "htx spot client-order-id")
+    let swap = TestCaptureOrder(harness, "BTC/USDT:USDT", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireFieldPrefix(swap[0], "channel_code", id, "htx swap channel_code")
+    let inverse = TestCaptureOrder(harness, "BTC/USD:BTC", "limit", "buy", 1.0, Some(20000.0), Dict([("offset", "open")]))
+    TestRequireFieldPrefix(inverse[0], "channel_code", id, "htx inverse swap channel_code")
+}
+
+func TestIdWoo(harness: TestHarness): Unit {
+    let exchange = harness.asExchange()
+    let id = "bc830de7-50f3-460b-9ee0-f430f83f9dad"
+    let spot = TestCaptureOrder(harness, "BTC/USDT", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireFieldPrefix(spot[0], "broker_id", id, "woo spot broker_id")
+    let swap = TestCaptureOrder(harness, "BTC/USDT:USDT", "limit", "buy", 1.0, Some(20000.0), Dict([("stopPrice", 30000.0)]))
+    TestRequireFieldPrefix(swap[0], "brokerId", id, "woo swap brokerId")
+}
+
+func TestIdBingx(harness: TestHarness): Unit {
+    let exchange = harness.asExchange()
+    TestOptionsString(exchange.options, ArrayList<String>(["broker"]), "CCXT", "bingx")
+    let captured = TestCaptureOrder(harness, "BTC/USDT", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireHeader(captured, "X-SOURCE-KEY", "CCXT", "bingx")
+}
+
+func TestIdPhemex(harness: TestHarness): Unit {
+    let exchange = harness.asExchange()
+    let captured = TestCaptureOrder(harness, "BTC/USDT", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireFieldPrefix(captured[0], "clOrdID", "CCXT123456", "phemex clOrdID")
+}
+
+func TestIdBlofin(harness: TestHarness): Unit {
+    let exchange = harness.asExchange()
+    let captured = TestCaptureOrder(harness, "LTC/USDT:USDT", "market", "buy", 1.0, None, Dict())
+    TestRequireFieldPrefix(captured[0], "brokerId", "ec6dd3a7dd982d0b", "blofin brokerId")
+}
+
+func TestIdHyperliquid(harness: TestHarness): Unit {
+    let exchange = harness.asExchange()
+    exchange.options.add("approvedBuilderFee", true)
+    let brokerId = "0x6530512a6c89c7cfcebc3ba7fcd9ada5f30827a6"
+    let captured = TestCaptureOrder(harness, "SOL/USDC:USDC", "limit", "buy", 1.0, Some(100.0), Dict())
+    let request = TestParseBodyDict(captured[0])
+    let actionValue = request.jsGet("action")
+    if (let Some(action) <- (actionValue as Dict)) {
+        if (let Some(builder) <- (action.jsGet("builder") as Dict)) {
+            TestRequire(AnyToStr(builder.jsGet("b")) == brokerId, "hyperliquid builder b mismatch: ${AnyToStr(builder.jsGet("b"))}")
+        } else {
+            TestRequire(false, "hyperliquid request action has no builder (body=${TestJsonDebug(request)})")
+        }
+    } else {
+        TestRequire(false, "hyperliquid request has no action (body=${TestJsonDebug(request)})")
+    }
+}
+
+func TestIdCoinbaseinternational(harness: TestHarness): Unit {
+    let exchange = harness.asExchange()
+    exchange.secret = TestDummyHex64()
+    exchange.token = "token"
+    let tokenExpires = exchange.milliseconds() + 100000
+    exchange.options.add("v2TokenExpires", tokenExpires)
+    exchange.options.add("portfolio", "random")
+    TestOptionBrokerId(exchange, "ccxt", "coinbaseinternational")
+    let captured = TestCaptureOrder(harness, "BTC/USDC:USDC", "limit", "buy", 1.0, Some(20000.0), Dict())
+    let query = TestQueryDict(captured[2])
+    TestRequirePrefix(TestDictString(query, "label"), "ccxt-", "coinbaseinternational label")
+}
+
+func TestIdWoofipro(harness: TestHarness): Unit {
+    let exchange = harness.asExchange()
+    // Base58 of 32 zero bytes: 32 ones, a plausible 32-byte ed25519 seed without any secret literal.
+    exchange.secret = TestRepeatText("1", 32)
+    try { harness.invoke("loadMarkets", ArrayList<Any>()) } catch (_: Exception) { }
+    let captured = TestCaptureOrder(harness, "BTC/USDC:USDC", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireFieldEquals(captured[0], "order_tag", "CCXT", "woofipro order_tag")
+}
+
+func TestIdXt(harness: TestHarness): Unit {
+    let exchange = harness.asExchange()
+    let spot = TestCaptureOrder(harness, "BTC/USDT", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireFieldEquals(spot[0], "media", "CCXT", "xt spot media")
+    let swap = TestCaptureOrder(harness, "BTC/USDT:USDT", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireFieldEquals(swap[0], "clientMedia", "CCXT", "xt swap clientMedia")
+}
+
+func TestIdParadex(harness: TestHarness): Unit {
+    let exchange = harness.asExchange()
+    exchange.walletAddress = TestDummyAddress()
+    exchange.privateKey = TestDummyPrivateKeyHex()
+    exchange.options.add("authToken", "token")
+    exchange.options.add("systemConfig", Dict([
+        ("starknet_gateway_url", "https://potc-testnet-sepolia.starknet.io"),
+        ("starknet_fullnode_rpc_url", "https://pathfinder.api.testnet.paradex.trade/rpc/v0_7"),
+        ("starknet_chain_id", "PRIVATE_SN_POTC_SEPOLIA"),
+        ("block_explorer_url", "https://voyager.testnet.paradex.trade/"),
+        ("paraclear_address", "0x286003f7c7bfc3f94e8f0af48b48302e7aee2fb13c23b141479ba00832ef2c6"),
+        ("paraclear_decimals", Int64(8)),
+        ("paraclear_account_proxy_hash", "0x3530cc4759d78042f1b543bf797f5f3d647cde0388c33734cf91b7f7b9314a9"),
+        ("paraclear_account_hash", "0x41cb0280ebadaa75f996d8d92c6f265f6d040bb3ba442e5f86a554f1765244e"),
+        ("oracle_address", "0x2c6a867917ef858d6b193a0ff9e62b46d0dc760366920d631715d58baeaca1f"),
+        ("bridged_tokens", ArrayList<Any>([Dict([("name", "TEST USDC"), ("symbol", "USDC"), ("decimals", Int64(6)), ("l1_token_address", "0x29A873159D5e14AcBd63913D4A7E2df04570c666"), ("l1_bridge_address", "0x8586e05adc0C35aa11609023d4Ae6075Cb813b4C"), ("l2_token_address", "0x6f373b346561036d98ea10fb3e60d2f459c872b1933b50b21fe6ef4fda3b75e"), ("l2_bridge_address", "0x46e9237f5408b5f899e72125dd69bd55485a287aaf24663d3ebe00d237fc7ef")])])),
+        ("l1_core_contract_address", "0x582CC5d9b509391232cd544cDF9da036e55833Af"),
+        ("l1_operator_address", "0x11bACdFbBcd3Febe5e8CEAa75E0Ef6444d9B45FB"),
+        ("l1_chain_id", "11155111"),
+        ("liquidation_fee", "0.2")
+    ]))
+    TestOptionsString(exchange.options, ArrayList<String>(["broker"]), "CCXT", "paradex")
+    try { harness.invoke("loadMarkets", ArrayList<Any>()) } catch (_: Exception) { }
+    let captured = TestCaptureOrder(harness, "BTC/USD:USDC", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireHeader(captured, "PARADEX-PARTNER", "CCXT", "paradex")
+}
+
+func TestIdHashkey(harness: TestHarness): Unit {
+    let exchange = harness.asExchange()
+    let captured = TestCaptureOrder(harness, "BTC/USDT", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireHeader(captured, "INPUT-SOURCE", "10000700011", "hashkey")
+}
+
+func TestIdCryptomus(harness: TestHarness): Unit {
+    let exchange = harness.asExchange()
+    let captured = TestCaptureOrder(harness, "BTC/USDT", "limit", "sell", 1.0, Some(20000.0), Dict())
+    TestRequireFieldEquals(captured[0], "tag", "ccxt", "cryptomus tag")
+}
+
+func TestIdDerive(harness: TestHarness): Unit {
+    let exchange = harness.asExchange()
+    let id = "0x0ad42b8e602c2d3d475ae52d678cf63d84ab2749"
+    TestOptionsString(exchange.options, ArrayList<String>(["id"]), id, "derive")
+    let wallet = TestDummyAddress()
+    exchange.walletAddress = wallet
+    exchange.privateKey = TestDummyPrivateKeyPrefixed()
+    let params = Dict([("subaccount_id", Int64(1234)), ("max_fee", Int64(10)), ("deriveWalletAddress", wallet)])
+    let captured = TestCaptureOrder(harness, "LBTC/USDC", "limit", "sell", 0.01, Some(3000.0), params)
+    TestRequireFieldEquals(captured[0], "referral_code", id, "derive referral_code")
+}
+
+func TestIdModeTrade(harness: TestHarness): Unit {
+    let exchange = harness.asExchange()
+    exchange.secret = TestRepeatText("1", 32)
+    try { harness.invoke("loadMarkets", ArrayList<Any>()) } catch (_: Exception) { }
+    let captured = TestCaptureOrder(harness, "BTC/USDC:USDC", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireFieldEquals(captured[0], "order_tag", "CCXTMODE", "modetrade order_tag")
+}
+
+func TestIdBackpack(harness: TestHarness): Unit {
+    let exchange = harness.asExchange()
+    exchange.apiKey = exchange.secret
+    let captured = TestCaptureOrder(harness, "ETH/USDC", "limit", "buy", 1.0, Some(5000.0), Dict())
+    TestRequireHeader(captured, "X-Broker-Id", "1400", "backpack")
+}
+
+func TestIdToobit(harness: TestHarness): Unit {
+    let exchange = harness.asExchange()
+    let captured = TestCaptureOrder(harness, "BTC/USDT", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireHeader(captured, "X-BB-API-PLATFORM", "177321641268789", "toobit")
+}
+
+func TestIdWeex(harness: TestHarness): Unit {
+    let exchange = harness.asExchange()
+    let id = "b-WEEX111125"
+    TestOptionsString(exchange.options, ArrayList<String>(["partner"]), id, "weex")
+    let spot = TestCaptureOrder(harness, "BTC/USDT", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireFieldPrefix(spot[0], "newClientOrderId", id, "weex spot newClientOrderId")
+    let swap = TestCaptureOrder(harness, "BTC/USDT:USDT", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireFieldPrefix(swap[0], "newClientOrderId", id, "weex swap newClientOrderId")
+}
+
+func TestIdFoxbit(harness: TestHarness): Unit {
+    let exchange = harness.asExchange()
+    let captured = TestCaptureOrder(harness, "BTC/BRL", "limit", "buy", 1.0, Some(20000.0), Dict())
+    TestRequireHeader(captured, "X-FB-CLIENT", "ccxt", "foxbit")
+    TestRequireHeader(captured, "X-FB-CLIENT-VERSION", exchange.getCcxtVersion(), "foxbit")
+}
+
 func TestRunIdTests(exchangeId: String, root: String): Int64 {
     let harness = TestCreateOfflineHarness(root, exchangeId)
     let exchange = harness.asExchange()
@@ -1291,12 +1895,64 @@ func TestRunIdTests(exchangeId: String, root: String): Int64 {
     try {
         if (exchangeId == "bit2me") {
             TestIdBit2me(harness)
+        } else if (exchangeId == "binance") {
+            TestIdBinance(harness)
+        } else if (exchangeId == "okx") {
+            TestIdOkx(harness)
         } else if (exchangeId == "coinbase") {
             TestIdCoinbase(harness)
         } else if (exchangeId == "bybit") {
             TestIdBybit(harness)
         } else if (exchangeId == "cryptocom") {
             TestIdCryptocom(harness)
+        } else if (exchangeId == "bithumb") {
+            TestIdBithumb(harness)
+        } else if (exchangeId == "extended") {
+            TestIdExtended(harness)
+        } else if (exchangeId == "kucoin") {
+            TestIdKucoin(harness)
+        } else if (exchangeId == "kucoinfutures") {
+            TestIdKucoinfutures(harness)
+        } else if (exchangeId == "bitget") {
+            TestIdBitget(harness)
+        } else if (exchangeId == "mexc") {
+            TestIdMexc(harness)
+        } else if (exchangeId == "htx") {
+            TestIdHtx(harness)
+        } else if (exchangeId == "woo") {
+            TestIdWoo(harness)
+        } else if (exchangeId == "bingx") {
+            TestIdBingx(harness)
+        } else if (exchangeId == "phemex") {
+            TestIdPhemex(harness)
+        } else if (exchangeId == "blofin") {
+            TestIdBlofin(harness)
+        } else if (exchangeId == "hyperliquid") {
+            TestIdHyperliquid(harness)
+        } else if (exchangeId == "coinbaseinternational") {
+            TestIdCoinbaseinternational(harness)
+        } else if (exchangeId == "woofipro") {
+            TestIdWoofipro(harness)
+        } else if (exchangeId == "xt") {
+            TestIdXt(harness)
+        } else if (exchangeId == "paradex") {
+            TestIdParadex(harness)
+        } else if (exchangeId == "hashkey") {
+            TestIdHashkey(harness)
+        } else if (exchangeId == "cryptomus") {
+            TestIdCryptomus(harness)
+        } else if (exchangeId == "derive") {
+            TestIdDerive(harness)
+        } else if (exchangeId == "modetrade") {
+            TestIdModeTrade(harness)
+        } else if (exchangeId == "backpack") {
+            TestIdBackpack(harness)
+        } else if (exchangeId == "toobit") {
+            TestIdToobit(harness)
+        } else if (exchangeId == "weex") {
+            TestIdWeex(harness)
+        } else if (exchangeId == "foxbit") {
+            TestIdFoxbit(harness)
         } else {
             println("[TEST_WARNING][CANGJIE] brokerId tests are not implemented for ${exchangeId}")
             try { exchange.close() } catch (_: Exception) { }

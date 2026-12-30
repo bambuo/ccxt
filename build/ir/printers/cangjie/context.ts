@@ -123,6 +123,9 @@ export class CangjiePrintContext {
     private continueFixups: Array<string | null> = [];
     private varWrites = new Map<string, IRType[]>();
     private varDecls = new Map<string, IRType>();
+    /** Names bound to a printed type that deliberately overrides the TS/IR type
+     * (arbitrary-precision `bigint` values stored as decimal String). */
+    private forcedCjTypes = new Map<string, string>();
     /** Declared fields visible on `this`: the base contract table, overridden by the printed class. */
     private declaredProps: Map<string, IRType>;
 
@@ -290,6 +293,7 @@ export class CangjiePrintContext {
         this.continueFixups = [];
         this.varWrites = new Map();
         this.varDecls = new Map();
+        this.forcedCjTypes = new Map();
         const paramNames = new Set(spec.params.map((p) => p.name));
         walkIR(body, (node) => {
             switch (node.kind) {
@@ -389,6 +393,15 @@ export class CangjiePrintContext {
         this.scopes[this.scopes.length - 1].set(irName, binding);
         this.usedNames.add(irName);
         return binding;
+    }
+
+    /** Mark a local whose declared Cangjie type overrides the TS/IR type. */
+    markForcedCjType(irName: string, cj: string): void {
+        this.forcedCjTypes.set(irName, cj);
+    }
+
+    forcedCjTypeOf(irName: string): string | undefined {
+        return this.forcedCjTypes.get(irName);
     }
 
     lookupVar(irName: string): CjVarBinding | undefined {

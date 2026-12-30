@@ -330,12 +330,31 @@ public func TypeOf(x: Any): String {
 }
 
 public func IsArr(x: Any): Bool {
-    x is ArrayList<Any>
+    x is ArrayList<Any> || x is WsArrayLike
+}
+
+/**
+ * A JSON/body array passed where the TS signature says `Dict` (implicit API endpoints such as
+ * OKX `trade/batch-orders` take a list body). It is a `Dict` subclass so every request/sign
+ * pipeline keeps its static type, but behaves as an array: `WsArrayLike.items()` feeds `AsArr`
+ * and `JsonStringify`, runtime `IsArr` answers true, and `omit`/`isEmpty` preserve the shape.
+ */
+public class ListParams <: Dict & WsArrayLike {
+    private let rawItems: ArrayList<Any>
+
+    public init(items: ArrayList<Any>) {
+        super()
+        this.rawItems = items
+    }
+
+    public func items(): ArrayList<Any> {
+        this.rawItems
+    }
 }
 
 /** JS `typeof x === 'object'`: Dict or ArrayList. */
 public func IsObj(x: Any): Bool {
-    x is Dict || x is ArrayList<Any>
+    x is Dict || x is ArrayList<Any> || x is WsArrayLike
 }
 
 public func IsInteger(x: Any): Bool {

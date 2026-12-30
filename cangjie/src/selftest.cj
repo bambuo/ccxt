@@ -1748,6 +1748,23 @@ main(): Int64 {
     let posSafe = alignEx.safePosition(Dict([("symbol", "X"), ("contracts", "2"), ("contractSize", "0.01"), ("markPrice", "71145"), ("side", "long")]))
     failed += expect("safePosition.notional", AnyToStr(posSafe.jsGet("notional")), "1422.9")
     failed += expectBool("safePosition.positionMargin", posSafe.contains("positionMargin"), true)
+    // Arbitrary-precision convertToBigInt/modPow (TS bigint) and implicit-API list params.
+    failed += expect("convertToBigInt.large", alignEx.convertToBigInt("3000000000000000000000"), "3000000000000000000000")
+    failed += expect("convertToBigInt.hex", alignEx.convertToBigInt("0x10"), "16")
+    failed += expect("convertToBigInt.negative", alignEx.convertToBigInt("-0x10"), "-16")
+    let modSmall = alignEx.modPow(alignEx.convertToBigInt("4"), alignEx.convertToBigInt("13"), alignEx.convertToBigInt("497"))
+    failed += expect("modPow.small", alignEx.intToBase16(modSmall), "1bd")
+    let modBig = alignEx.modPow(alignEx.convertToBigInt("2"), alignEx.convertToBigInt("100"), alignEx.convertToBigInt("0x7fffffffffffffffffffffffffffffff"))
+    failed += expect("modPow.big", alignEx.intToBase16(modBig), "10000000000000000000000000")
+    let listParamsVal = ListParams(ArrayList<Any>([Dict([("a", Int64(1))])]))
+    failed += expectBool("listParams.isArr", IsArr(listParamsVal), true)
+    failed += expect("listParams.json", JsonStringify(listParamsVal, NULL), "[{\"a\":1}]")
+    failed += expectBool("listParams.omit", alignEx.omit(listParamsVal, ArrayList<Any>(["missing"])) is ListParams, true)
+    failed += expectBool("listParams.isEmpty", alignEx.isEmpty(ListParams(ArrayList<Any>())), true)
+    let cfgCredEx = Exchange(Dict([("id", "cfgcred"), ("accountId", "12345"), ("login", "login")]))
+    cfgCredEx.ensureDescribed()
+    failed += expect("config.accountId", cfgCredEx.accountId, "12345")
+    failed += expect("config.login", cfgCredEx.login, "login")
     if (failed == 0) {
         println("selftest: all ok")
     } else {

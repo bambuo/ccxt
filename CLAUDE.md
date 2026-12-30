@@ -128,7 +128,7 @@ C#: only `cs/ccxt/base/Exchange.BaseMethods.cs` and the type files `cs/ccxt/base
 | Cangjie runtime selftest | `cangjie/src/selftest.cj` | yes | Cangjie hand-written runtime/base changed (`bash cangjie/scripts/selftest.sh` / `npm run test-base-rest-cangjie`) |
 | Cangjie static request/response | same `ts/src/test/static/{request,response}/<exchange>.json` via `cangjie/tests/test_runner.cj` | yes | Cangjie parsing/request/sign changed; run `npm run test-cangjie-offline` (representative set) or `npm run ti-cangjie -- <exchange> --requestTests/--responseTests` |
 | Cangjie live unified-method | subset of `ts/src/test/Exchange/test.fetch*.ts` ported in `cangjie/tests/test_runner.cj` | NO | `node run-tests --cangjie <exchange>` / `bash cangjie/scripts/test-runner.sh <exchange>` (loads markets + fetchCurrencies/fetchTicker/fetchTickers/fetchOrderBook/fetchTrades/fetchOHLCV/fetchStatus/fetchTime) |
-| Cangjie brokerId (`--idTests`) | bit2me/bybit/coinbase/cryptocom in `cangjie/tests/test_runner.cj` | yes | `npm run id-tests-cangjie` or `node run-tests --cangjie <ex> --idTests` |
+| Cangjie brokerId (`--idTests`) | all 30 official brokerId exchanges in `cangjie/tests/test_runner.cj` | yes | `npm run id-tests-cangjie` or `node run-tests --cangjie <ex> --idTests` |
 | ID tests | `api` block | yes | new endpoints added |
 | Live | real exchange | NO | smoke-check before merge; never primary gate |
 
@@ -170,7 +170,7 @@ npm run response-tests       # all langs
 | Java | `npm run ti-java` / `./java/gradlew -p java tests:run` | Rust | `npm run ti-rust` |
 | Cangjie | `bash cangjie/scripts/test-runner.sh <ex>` (`npm run ti-cangjie -- ...`; static `--request/--response`, live unified default, `--idTests`, `--baseTests`) | Cangjie fixtures | `npm run test-cangjie-offline` (`request-cangjie` / `response-cangjie`), `id-tests-cangjie`, `test-base-rest-cangjie` |
 
-Combined offline matrix: `npm run id-tests`, `request-tests`, `response-tests`, `test-base-rest`, `test-base-ws`. Cangjie uses `request-cangjie` / `response-cangjie` (curated representative exchanges; override `CANGJIE_OFFLINE_EXCHANGES` or pass ids), `id-tests-cangjie` (bit2me/bybit/coinbase/cryptocom; override `CANGJIE_ID_EXCHANGES`), `test-base-rest-cangjie`, plus `npm run test-cangjie` (printer/IR) and `npm run test-cangjie-selftest`. Live public unified-method tests run with `node run-tests --cangjie <exchange>`.
+Combined offline matrix: `npm run id-tests`, `request-tests`, `response-tests`, `test-base-rest`, `test-base-ws`. Cangjie uses `request-cangjie` / `response-cangjie` (curated representative exchanges; override `CANGJIE_OFFLINE_EXCHANGES` or pass ids), `id-tests-cangjie` (all 30 official brokerId exchanges; override `CANGJIE_ID_EXCHANGES`), `test-base-rest-cangjie`, plus `npm run test-cangjie` (printer/IR) and `npm run test-cangjie-selftest`. Live public unified-method tests run with `node run-tests --cangjie <exchange>`.
 
 ### 5.5 Live tests (last)
 
@@ -362,7 +362,7 @@ npm run ws-tests-rust -- <ex>                # Rust WS static tests
 npm run test-cangjie                          # printer + IR unit tests
 npm run test-cangjie-selftest                 # cangjie/src/selftest.cj runtime selftest
 npm run test-cangjie-offline                  # static request+response fixtures (representative: bitstamp coinbase kraken)
-npm run id-tests-cangjie                      # offline brokerId tests (bit2me bybit coinbase cryptocom)
+npm run id-tests-cangjie                      # offline brokerId tests (all 30 official exchanges; CANGJIE_ID_EXCHANGES overrides)
 npm run test-base-rest-cangjie                # base tests entry (runtime selftest)
 npm run request-cangjie -- <ex> && npm run response-cangjie -- <ex>  # per-exchange fixture lane
 node run-tests --cangjie --request --response <ex>   # static fixture launcher entry

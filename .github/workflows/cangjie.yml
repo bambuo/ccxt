@@ -6,8 +6,8 @@ env:
   CANGJIE_VERSION: "1.2.1"
   # Representative exchange set for the offline static request/response fixture lane.
   CANGJIE_OFFLINE_EXCHANGES: "bitstamp coinbase kraken"
-  # Offline brokerId test set (bit2me/bybit/coinbase/cryptocom).
-  CANGJIE_ID_EXCHANGES: "bit2me bybit coinbase cryptocom"
+  # Offline brokerId test set (all 30 official brokerId exchanges).
+  CANGJIE_ID_EXCHANGES: "binance okx cryptocom bybit kucoin kucoinfutures bitget mexc htx woo bingx phemex blofin hyperliquid coinbaseinternational coinbase woofipro xt paradex hashkey cryptomus derive modetrade backpack toobit weex foxbit bithumb extended bit2me"
   # Official Cangjie 1.2.1 linux-x64 SDK archive. Override with repository variable CANGJIE_SDK_URL.
   CANGJIE_SDK_URL_DEFAULT: "https://cangjie-lang.cn/v1/files/auth/downLoad?nsId=142267&fileName=cangjie-sdk-linux-x64-1.2.1.tar.gz&objectKey=6af2edbae4bd101f57762f7c"
 
@@ -209,7 +209,7 @@ jobs:
           npm run test-cangjie-offline
 
       - name: Cangjie brokerId tests
-        timeout-minutes: 15
+        timeout-minutes: 30
         run: |
           set -euo pipefail
           npx tsx build/cangjieTranspiler.ts $CANGJIE_ID_EXCHANGES

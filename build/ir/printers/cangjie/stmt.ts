@@ -385,9 +385,13 @@ function printStmtInner(ctx: CangjiePrintContext, stmt: IRStmt, level: number): 
             const binding = ctx.declareVarCj(stmt.name, r.cjType);
             return [`${ind}${keyword} ${binding.cjName}: ${r.cjType} = ${r.code}`];
         }
-        const binding = ctx.declareVar(stmt.name, declared);
-        const value = r.isNullLiteral ? (isOptionCj(declCj) ? 'None' : RT.nullValue) : coerce(ctx, r, declCj);
-        return [`${ind}${keyword} ${binding.cjName}: ${declCj} = ${value}`];
+        const forcedBigString = init.kind === 'methodCall' && init.receiver.kind === 'thisRef'
+            && (init.method === 'convertToBigInt' || init.method === 'modPow') && r.cjType === 'String';
+        const effectiveDeclCj = forcedBigString ? 'String' : declCj;
+        const binding = ctx.declareVar(stmt.name, declared, forcedBigString ? 'String' : undefined);
+        if (forcedBigString) ctx.markForcedCjType(stmt.name, 'String');
+        const value = r.isNullLiteral ? (isOptionCj(effectiveDeclCj) ? 'None' : RT.nullValue) : coerce(ctx, r, effectiveDeclCj);
+        return [`${ind}${keyword} ${binding.cjName}: ${effectiveDeclCj} = ${value}`];
     }
 
     case 'arrayDestructure': {
@@ -406,7 +410,7 @@ function printStmtInner(ctx: CangjiePrintContext, stmt: IRStmt, level: number): 
             return targets.flatMap((target, i) => bind(target, printExpr(ctx, init.elements[i].expr, target?.type)));
         }
         const source = printExpr(ctx, init);
-        if (init.type.kind === 'tuple' && targets.every((t) => t !== null)) {
+        if (init.type.kind === 'tuple') {
             // The printed expression's Cangjie type wins: the call resolves the hand-written
             // overload cjc sees, which may differ from the TS-level tuple type.
             const actualElems = tupleElementsCj(source.cjType);
@@ -416,7 +420,7 @@ function printStmtInner(ctx: CangjiePrintContext, stmt: IRStmt, level: number): 
             const tsElems = tsTuple.kind === 'tuple' ? tupleElementsCj(cjType(tsTuple)) : undefined;
             const elems = actualElems !== undefined && actualElems.length >= targets.length
                 ? actualElems
-                : (tsElems ?? targets.map((t) => cjType(t!.type)));
+                : (tsElems ?? targets.map((t) => t === null ? ANY : cjType(t.type)));
             if (actualElems === undefined || targets.length === 1) {
                 // Not a Cangjie tuple at runtime (e.g. `await Promise.all` lowers to a list), or a
                 // one-element pattern Cangjie rejects: bind the container and index per slot.
@@ -426,21 +430,22 @@ function printStmtInner(ctx: CangjiePrintContext, stmt: IRStmt, level: number): 
                     ? actualElems[0]
                     : (listElemCj(source.cjType) ?? ANY);
                 targets.forEach((t, i) => {
+                    if (t === null) { return }
                     const elemCj = elems[i] ?? ANY;
                     const r: ExprResult = source.cjType === ANY
                         ? { code: `${RT.asArr}(${temp}).jsGet(${i})`, cjType: ANY, atomic: true }
                         : { code: `${temp}[${i}]`, cjType: containerElem, atomic: true };
-                    const existing = ctx.lookupVar(t!.name);
+                    const existing = ctx.lookupVar(t.name);
                     if (existing !== undefined) {
                         out.push(`${ind}${existing.cjName} = ${coerce(ctx, r, existing.declCj)}`);
                     } else {
-                        const binding = ctx.declareVarCj(t!.name, elemCj);
+                        const binding = ctx.declareVarCj(t.name, elemCj);
                         out.push(`${ind}let ${binding.cjName}: ${elemCj} = ${coerce(ctx, r, elemCj)}`);
                     }
                 });
                 return out;
             }
-            if (targets.every((t) => ctx.lookupVar(t!.name) !== undefined)) {
+            if (targets.every((t) => t === null || ctx.lookupVar(t.name) !== undefined)) {
                 // Destructuring *assignment* (the slots were pre-declared — TS `let x; let y;
                 // [x, y] = f()`): a second `let` would redefine them. Cangjie tuples are
                 // invariant, so an annotated temp tuple could not accept the call's return
@@ -449,7 +454,8 @@ function printStmtInner(ctx: CangjiePrintContext, stmt: IRStmt, level: number): 
                 const whole = ctx.freshTemp('__d');
                 const out = [`${ind}let ${whole} = ${source.code}`];
                 targets.forEach((t, i) => {
-                    const binding = ctx.lookupVar(t!.name)!;
+                    if (t === null) { return }
+                    const binding = ctx.lookupVar(t.name)!;
                     out.push(`${ind}${binding.cjName} = ${coerce(ctx, { code: `${whole}[${i}]`, cjType: elems[i], atomic: true }, binding.declCj)}`);
                 });
                 return out;
@@ -458,7 +464,7 @@ function printStmtInner(ctx: CangjiePrintContext, stmt: IRStmt, level: number): 
             // null-guard-narrowed) target type: the printed `let (a, b) = ...` has no annotation,
             // so the slot infers the callee's tuple type — a narrowed later read then unwraps
             // through `getOrThrow` in the var-read coercion instead of compiling a bare access.
-            const names = targets.map((t, i) => ctx.declareVarCj(t!.name, elems[i] ?? cjType(t!.type)).cjName);
+            const names = targets.map((t, i) => t === null ? '_' : ctx.declareVarCj(t.name, elems[i] ?? cjType(t.type)).cjName);
             return [`${ind}let (${names.join(', ')}) = ${source.code}`];
         }
         const temp = ctx.freshTemp('__t');

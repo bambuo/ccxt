@@ -194,6 +194,8 @@ public open class Exchange {
         this.walletAddress = this.safeString(extended, "walletAddress", this.walletAddress)
         this.token = this.safeString(extended, "token", this.token)
         this.twofa = this.safeString(extended, "twofa", this.twofa)
+        this.accountId = this.safeString(extended, "accountId", this.accountId)
+        this.login = this.safeString(extended, "login", this.login)
         this.name = this.safeString(extended, "name", None)
         this.version = this.safeString(extended, "version", None)
         this.hostname = this.safeString(extended, "hostname", None)
@@ -416,6 +418,8 @@ public open class Exchange {
     }
 
     public open func omit(x: Any, keys: Any): Dict {
+        // TS omit returns array input unchanged (used by sign() on implicit list bodies).
+        if (let Some(listParams) <- (x as ListParams)) { return listParams }
         let src = AsDict(x)
         let skip = ArrayList<String>()
         this.collectOmitKeys(keys, skip)
@@ -4697,6 +4701,7 @@ public open class Exchange {
 
     public open func isEmpty(value: Any): Bool {
         if (IsNull(value)) { return true }
+        if (let Some(listParams) <- (value as ListParams)) { return listParams.items().size < 1 }
         if (let Some(list) <- (value as ArrayList<Any>)) { return list.size < 1 }
         if (let Some(d) <- (value as Dict)) { return d.size < 1 }
         false
@@ -4863,6 +4868,10 @@ public open class Exchange {
     }
 
     public open func intToBase16(elem: Any): String {
+        if (let Some(i) <- (elem as Int64)) { return IntToHexString(i) }
+        if (let Some(f) <- (elem as Float64)) { return IntToHexString(ToInt(f)) }
+        if (let Some(b) <- (elem as BigInt)) { return b.toString(radix: 16).toAsciiLower() }
+        if (let Some(s) <- (elem as String)) { return BigIntFromStringValue(s).toString(radix: 16).toAsciiLower() }
         IntToHexString(ToInt(Num(elem)))
     }
 
@@ -6068,7 +6077,7 @@ public open class Exchange {
     }
 
     public open func bigToBytes(value: Any): Array<Byte> {
-        var hex = IntToHexString(ToInt(Num(value)))
+        var hex = this.intToBase16(value)
         if (hex.size % 2 == 1) {
             hex = "0" + hex
         }
@@ -6220,15 +6229,28 @@ public open class Exchange {
         token + "." + signature
     }
 
-    public open func convertToBigInt(value: Any): Int64 {
-        if (let Some(s) <- (value as String)) {
-            return ParseBigIntString(s)
-        }
-        ToInt(Num(value))
+    public open func convertToBigInt(value: Any): String {
+        // TS returns `bigint`; arbitrary-precision decimal text is the Cangjie representation
+        // (accepted by ethAbiEncode, StarknetBigNum, BigIntFromStringValue helpers).
+        BigIntFromStringValue(value).toString(radix: 10)
     }
 
-    public open func modPow(base: Any, exponent: Any, modulus: Any): Int64 {
-        ModPowInt(ToInt(Num(base)), ToInt(Num(exponent)), ToInt(Num(modulus)))
+    public open func modPow(base: Any, exponent: Any, modulus: Any): String {
+        let b0 = BigIntFromStringValue(base)
+        let e0 = BigIntFromStringValue(exponent)
+        let m = BigIntFromStringValue(modulus)
+        if (m == SECP_ZERO) { return "0" }
+        var result = SECP_ONE % m
+        var b = b0 % m
+        var e = e0
+        while (e > SECP_ZERO) {
+            if ((e & SECP_ONE) == SECP_ONE) {
+                result = (result * b) % m
+            }
+            b = (b * b) % m
+            e = e >> 1
+        }
+        result.toString(radix: 10)
     }
 
     public open func base58ToBinary(s: String): Array<Byte> {
@@ -7557,6 +7579,15 @@ func RawValue(o: Any, k: Any): Any {
     if (let Some(d) <- (o as Dict)) {
         return d.jsGet(AnyToStr(k))
     }
+    // TS functions returning tuples ([value, params] destructured as arrays) are sometimes
+    // passed whole to safeString/safeDict/safeValue( tuple, index ) — index the tuple here.
+    if (let Some(tuple) <- (o as (Any, Dict))) {
+        if (let Some(index) <- arrayIndexKey(k, Int64(2))) {
+            if (index == 0) { return tuple[0] }
+            if (index == 1) { return tuple[1] }
+        }
+        return NULL
+    }
     // Optional receivers are common: `safeString(market, 'symbol')` where market: ?Dict and
     // generated calls pass `Option<Dict>.Some(market)`.
     if (let Some(optDict) <- (o as Option<Dict>)) {
@@ -7746,6 +7777,45 @@ func ParseBigIntString(text: String): Int64 {
     }
     if (negative) { return -out }
     out
+}
+
+/** Arbitrary-precision BigInt from the JS-style values accepted by TS `BigInt(...)`. */
+func BigIntFromStringValue(value: Any): BigInt {
+    if (let Some(b) <- (value as BigInt)) { return b }
+    if (let Some(i) <- (value as Int64)) { return BigInt.parse(i.toString(), radix: 10) }
+    if (let Some(f) <- (value as Float64)) {
+        if (f.isNaN() || f.isInf()) {
+            throw Exception("cannot convert NaN or Infinity to BigInt")
+        }
+        return BigInt.parse(ToInt(f).toString(), radix: 10)
+    }
+    if (let Some(bv) <- (value as Bool)) {
+        if (bv) { return SECP_ONE }
+        return SECP_ZERO
+    }
+    if (let Some(s0) <- (value as String)) {
+        var s = s0.trim()
+        if (s.size == 0) {
+            throw Exception("invalid BigInt string")
+        }
+        var negative = false
+        if (s.startsWith("-")) {
+            negative = true
+            s = s[1..s.size]
+        } else if (s.startsWith("+")) {
+            s = s[1..s.size]
+        }
+        var radixValue: Int64 = 10
+        if (s.size >= 2 && (s[0..2] == "0x" || s[0..2] == "0X")) {
+            radixValue = 16
+            s = s[2..s.size]
+        }
+        if (s.size == 0) { return SECP_ZERO }
+        var b = BigInt.parse(s, radix: radixValue)
+        if (negative) { b = SECP_ZERO - b }
+        return b
+    }
+    throw Exception("invalid BigInt value of type ${TypeOf(value)}")
 }
 
 /** Modular exponentiation on Int64 with wrapping arithmetic (TS `modPow`). */

@@ -2037,10 +2037,17 @@ class SourceLowerer {
                         this.booleanGuards.set(name, { varName: init.target.name, thenType: guardType });
                     }
                 }
-                // Flow type starts narrowed if initialized with a concrete non-null value
-                const flowType = (init && init.type.kind !== 'null' && init.type.kind !== 'any' && init.type.kind !== 'nullable')
-                    ? (varType.kind === 'nullable' ? unwrapNullable(varType) : varType)
-                    : varType;
+                // Flow type starts narrowed only when the initializer is provably a value at runtime
+                // (literals/constructors/tests) even if the declaration is annotated nullable. Calls,
+                // ternaries and awaits can still evaluate to TS `undefined` while their TS annotation
+                // claims non-null (safeStringN / safeNumber2 / lying ternary branches), so keep the
+                // declared nullable type there — otherwise runtime null checks constant-fold to true.
+                const nonNullInit = init !== undefined && (
+                    init.kind === 'strLit' || init.kind === 'intLit' || init.kind === 'floatLit' || init.kind === 'boolLit'
+                    || init.kind === 'arrayLit' || init.kind === 'dictLit' || init.kind === 'newExpr' || init.kind === 'lambda'
+                    || init.kind === 'compare' || init.kind === 'typeCheck' || (init.kind === 'logical' && init.op === 'not')
+                );
+                const flowType = (nonNullInit && varType.kind === 'nullable') ? unwrapNullable(varType) : varType;
                 nextEnv.set(name, flowType);
                 stmts.push({
                     ...declBase,
