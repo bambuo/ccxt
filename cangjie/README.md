@@ -71,7 +71,8 @@ bash cangjie/scripts/selftest.sh
 npm run test-cangjie-selftest        # same via npm
 
 # Static request + response fixture tests (official ts/src/test/static/<type>/<ex>.json):
-# representative set bitstamp, coinbase, kraken (results: 193 fixtures passing)
+# representative set bitstamp, coinbase, kraken, bitvavo, bithumb, bitso, okx, extended,
+# delta, hollaex (results: 774 fixtures passing)
 bash cangjie/scripts/test-offline.sh both
 npm run test-cangjie-offline         # same via npm
 npm run request-cangjie -- bitstamp  # single mode/exchange
@@ -107,7 +108,7 @@ bash cangjie/scripts/build-all.sh 4
 Environment variables: `CJC` (compiler path), `CANGJIE_HOME`, `CJ_OUT` (override the output
 directory for any script), `CJ_TEST_OUT` (dispatch/binaries for `test-runner.sh`, default
 `cangjie/target/tests`), `JOBS` (default parallelism of `build-all.sh`),
-`CANGJIE_OFFLINE_EXCHANGES` (representative fixture set, default `bitstamp coinbase kraken`),
+`CANGJIE_OFFLINE_EXCHANGES` (representative fixture set, default `bitstamp coinbase kraken bitvavo bithumb bitso okx extended delta hollaex`),
 `CANGJIE_ID_EXCHANGES` (default all 30 official brokerId exchanges: `binance okx cryptocom bybit kucoin kucoinfutures bitget mexc htx woo bingx phemex blofin hyperliquid coinbaseinternational coinbase woofipro xt paradex hashkey cryptomus derive modetrade backpack toobit weex foxbit bithumb extended bit2me`),
 `CJ_ALLOW_VERSION_MISMATCH=1` (skip the cjc version assertion).
 
@@ -120,8 +121,11 @@ directory for any script), `CJ_TEST_OUT` (dispatch/binaries for `test-runner.sh`
   `markets/<ex>.json` + `currencies/<ex>.json`, builds a per-exchange typed dispatcher with
   `build/cangjieTestDispatch.ts`, mocks `fetch` for response fixtures, compares URL/body/parsed
   result with `skipKeys`/`forceCheckKeys`/`disabled` semantics, and emits the `[TEST_FAILURE]` /
-  `[INFO][CANGJIE][TEST_SUCCESS]` markers `run-tests.js` expects. Current verified set:
-  bitstamp (32 request + 9 response), coinbase (57 + 15), kraken (59 + 21).
+  `[INFO][CANGJIE][TEST_SUCCESS]` markers `run-tests.js` expects. Current verified set (774
+  fixtures): bitstamp (32 request + 9 response), coinbase (57 + 15), kraken (59 + 21), bitvavo
+  (32 + 18), bithumb (67 + 66), bitso (14 + 3), okx (174 + 50), extended (46 + 41), delta
+  (27 + 9), hollaex (23 + 11). A further 36 venues (46 exchanges total) also pass both lanes
+  locally when run individually via `test-runner.sh <id> --request --response`.
 - Unified-method runner executes the live public subset (`loadMarkets`, `fetchCurrencies`,
   `fetchTicker`, `fetchTickers`, `fetchOrderBook`, `fetchTrades`, `fetchOHLCV`, `fetchStatus`,
   `fetchTime`) through the same typed dispatcher and validates ticker/tickers/orderbook/trades/
@@ -164,7 +168,7 @@ Runs on `ubuntu-latest` on push/PR to `main`/`master` and `workflow_dispatch`. S
 5. `npm run test-cangjie`, `npm run pre-transpile-cj`, REST + Pro transpile,
    `bash cangjie/scripts/selftest.sh`, static request/response fixtures
    (`npx tsx build/cangjieTranspiler.ts $CANGJIE_OFFLINE_EXCHANGES` + `npm run test-cangjie-offline`,
-   representative `bitstamp coinbase kraken`), brokerId tests (`npx tsx build/cangjieTranspiler.ts
+   representative `bitstamp coinbase kraken bitvavo bithumb bitso okx extended delta hollaex`), brokerId tests (`npx tsx build/cangjieTranspiler.ts
    $CANGJIE_ID_EXCHANGES` + `npm run id-tests-cangjie`), then `build-all.sh` (full) or
    `build-exchange.sh <id>` (scoped, `timeout-minutes: 60` for the compile step; job timeout
    90 minutes).
@@ -178,16 +182,17 @@ for static request/response fixtures, live public unified methods and `--idTests
 ### Current test coverage / not yet covered
 
 - Covered offline: printer/IR unit tests, runtime selftest (+ `--baseTests` wrapper), official
-  static request/response fixtures for the representative set (bitstamp/coinbase/kraken; the
-  dispatcher accepts other exchange ids as they are made compatible), brokerId (`--idTests`) for
-  all 30 official brokerId exchanges, and per-exchange REST/Pro compile gates (smoke set on scoped
-  PRs, all 106 REST + 78 Pro exchanges on full builds); `.github/workflows/cangjie.yml` runs the
-  static fixture + full brokerId suites on every Cangjie run.
+  static request/response fixtures for the 10-exchange representative set above (46 of the 92
+  fixture exchanges verified locally; the dispatcher accepts other compatible ids),
+  brokerId (`--idTests`) for all 30 official brokerId exchanges, and per-exchange REST/Pro compile
+  gates (smoke set on scoped PRs, all 106 REST + 78 Pro exchanges on full builds);
+  `.github/workflows/cangjie.yml` runs the static fixture + full brokerId suites on every
+  Cangjie run.
 - Covered live (manual/smoke): public unified-method suite (`loadMarkets` + fetch* subset) on
   bitstamp, coinbase and kraken, plus the Cangjie Pro WS smoke exchanges listed above.
 - Not yet covered: the full `ts/src/test/base/**` suite beyond the runtime selftest, static WS
-  frame fixtures, the rest of the 90+ fixture exchanges in the static request/response lane, and
-  any automated live lane.
+  frame fixtures, the remaining fixture exchanges beyond the 10-exchange CI set (46 of 92
+  verified locally), and any automated live lane.
 
 ## WebSocket / Pro runtime notes
 

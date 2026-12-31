@@ -149,7 +149,12 @@ function placeOf(ctx: CangjiePrintContext, target: IRExpr): Place {
         if (isDictLike(target.target.type)) return { dictSet: { src: asDict(ctx, target.target), key: cjStringLit(target.prop) } };
         const owner = printExpr(ctx, target.target);
         if (owner.cjType === ANY) return { propSet: { obj: owner.code, prop: target.prop, cj } };
-        return { place: `${owner.atomic ? owner.code : `(${owner.code})`}.${cjIdent(target.prop)}`, cj };
+        const place = `${owner.atomic ? owner.code : `(${owner.code})`}.${cjIdent(target.prop)}`;
+        // Cangjie runtime class fields with concrete types (`Precise.decimals` is Float64).
+        if (owner.cjType === 'Precise' && target.prop === 'decimals') {
+            return { place, cj: 'Float64' };
+        }
+        return { place, cj };
     }
     case 'dictGet':
         return { dictSet: { src: asDict(ctx, target.target), key: asString(ctx, target.key) } };

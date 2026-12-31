@@ -66,6 +66,9 @@ public class Precise {
             return (ArrayList<Int64>([0]), 0, false)
         }
         Precise.trimLeft(digits)
+        if (digits.size == 1 && digits[0] == 0) {
+            return (digits, 0, false)
+        }
         return (digits, scale, negative)
     }
 
@@ -136,10 +139,12 @@ public class Precise {
             out.add(0)
             i += 1
         }
+        Precise.trimLeft(out)
         out
     }
 
     public static func stringAdd(a: ?String, b: ?String): ?String {
+        if (a.isNone() || b.isNone()) { return None }
         let (ad, ascale, aneg) = Precise.parts(a)
         let (bd, bscale, bneg) = Precise.parts(b)
         var width = ascale
@@ -159,6 +164,7 @@ public class Precise {
     }
 
     public static func stringSub(a: ?String, b: ?String): ?String {
+        if (a.isNone() || b.isNone()) { return None }
         if (let Some(bs) <- b) {
             if (bs.size > 0 && bs.toArray()[0] == b'-') {
                 return Precise.stringAdd(a, bs[1..bs.size])
@@ -169,6 +175,7 @@ public class Precise {
     }
 
     public static func stringMul(a: ?String, b: ?String): ?String {
+        if (a.isNone() || b.isNone()) { return None }
         let (ad, _, aneg) = Precise.parts(a)
         let (bd, _, bneg) = Precise.parts(b)
         let width = Precise.fractionOf(a) + Precise.fractionOf(b)
@@ -221,6 +228,7 @@ public class Precise {
     public static func stringDiv(a: ?String, b: ?String, precision: Int64): ?String {
         // TS `Precise.div`: scale the numerator so the quotient carries `precision` decimals,
         // then truncate with arbitrary-precision integer division (BigInt port).
+        if (a.isNone() || b.isNone()) { return None }
         let (ad, ascale, aneg) = Precise.parts(a)
         let (bd, bscale, bneg) = Precise.parts(b)
         let bdNonZero = !(bd.size == 1 && bd[0] == 0)
@@ -345,30 +353,37 @@ public class Precise {
     }
 
     public static func stringGt(a: ?String, b: ?String): Bool {
+        if (a.isNone() || b.isNone()) { return false }
         Precise.compare(a, b) > 0
     }
 
     public static func stringLt(a: ?String, b: ?String): Bool {
+        if (a.isNone() || b.isNone()) { return false }
         Precise.compare(a, b) < 0
     }
 
     public static func stringGte(a: ?String, b: ?String): Bool {
+        if (a.isNone() || b.isNone()) { return false }
         Precise.compare(a, b) >= 0
     }
 
     public static func stringLte(a: ?String, b: ?String): Bool {
+        if (a.isNone() || b.isNone()) { return false }
         Precise.compare(a, b) <= 0
     }
 
     public static func stringLe(a: ?String, b: ?String): Bool {
+        if (a.isNone() || b.isNone()) { return false }
         Precise.compare(a, b) <= 0
     }
 
     public static func stringEq(a: ?String, b: ?String): Bool {
+        if (a.isNone() || b.isNone()) { return false }
         Precise.compare(a, b) == 0
     }
 
     public static func stringEquals(a: ?String, b: ?String): Bool {
+        if (a.isNone() || b.isNone()) { return false }
         Precise.compare(a, b) == 0
     }
 
@@ -395,6 +410,7 @@ public class Precise {
 
     public static func stringMod(a: ?String, b: ?String): ?String {
         // Remainder via a - (a / b) * b at the input scale.
+        if (a.isNone() || b.isNone()) { return None }
         let width = Precise.fractionOf(a)
         let quotient = Precise.stringDiv(a, b, 0) ?? "0"
         let product = Precise.stringMul(quotient, b) ?? "0"
@@ -405,18 +421,21 @@ public class Precise {
 
     /** TS `stringMin (string1, string2)`: the smaller of two decimal strings. */
     public static func stringMin(a: ?String, b: ?String): ?String {
+        if (a.isNone() || b.isNone()) { return None }
         if (Precise.compare(a, b) <= 0) { return a }
         b
     }
 
     /** TS `stringMax (string1, string2)`: the larger of two decimal strings. */
     public static func stringMax(a: ?String, b: ?String): ?String {
+        if (a.isNone() || b.isNone()) { return None }
         if (Precise.compare(a, b) >= 0) { return a }
         b
     }
 
     /** TS `stringGe (string1, string2)`: `a >= b` in the decimal domain. */
     public static func stringGe(a: ?String, b: ?String): Bool {
+        if (a.isNone() || b.isNone()) { return false }
         Precise.compare(a, b) >= 0
     }
 

@@ -346,6 +346,8 @@ main(): Int64 {
     let iso = Iso8601(1700000000123)
     failed += expect("time.iso", iso, "2023-11-14T22:13:20.123Z")
     failed += expectNum("time.parse", Float64(Parse8601("2023-11-14T22:13:20.123Z").getOrThrow()), 1700000000123.0)
+    failed += expectNum("time.parseCompactZone", Float64(Parse8601("2024-03-13T10:59:59+0000").getOrThrow()), 1710327599000.0)
+    failed += expectNum("time.parseNegCompactZone", Float64(Parse8601("2024-03-13T05:59:59-0500").getOrThrow()), 1710327599000.0)
     // Precise: decimal-string arithmetic (paymium+ use stringMul/… for fees & precision).
     failed += expect("precise.add", Precise.stringAdd("1.1", "2.2").getOrThrow(), "3.3")
     failed += expect("precise.addNeg", Precise.stringAdd("-1.5", "0.25").getOrThrow(), "-1.25")
@@ -364,6 +366,16 @@ main(): Int64 {
     failed += expectBool("precise.ltScale", Precise.stringLt("0.05", "0"), false)
     failed += expectBool("precise.gtNeg", Precise.stringGt("-2", "-10"), true)
     failed += expectBool("precise.eqScale", Precise.stringEq("2.0", "2"), true)
+    failed += expect("precise.subZero", Precise.stringSub("0.000258796", "0").getOrThrow(), "0.000258796")
+    failed += expect("precise.subZero2", Precise.stringSub("10", "0").getOrThrow(), "10")
+    failed += expectBool("precise.ltZeroFraction", Precise.stringLt("0", "0.000062"), true)
+    failed += expectBool("precise.ltZeroFraction2", Precise.stringLt("0.00013", "0"), false)
+    failed += expectBool("precise.ltUndefined", Precise.stringLt(Option<String>.None, "1"), false)
+    failed += expectBool("precise.gtUndefined", Precise.stringGt("1", Option<String>.None), false)
+    failed += expectBool("precise.addUndefined", Precise.stringAdd(Option<String>.None, "1").isNone(), true)
+    failed += expectBool("runtime.optListToAny", AsArr(OptListToAny(Some(ArrayList<String>(["a", "b"])))).size == 2, true)
+    failed += expect("anyToStr.optStr", AnyToStr(Some("abc")), "abc")
+    failed += expect("anyToStr.optNoneStr", AnyToStr(Option<String>.None), "undefined")
     failed += expect("precise.mod", Precise.stringMod("10", "3").getOrThrow(), "1")
     // JSON: parse.
     let jsonText = "{\"a\": 1, \"b\": [true, null, \"x\"], \"c\": \"é\", \"n\": -2.5e2}"

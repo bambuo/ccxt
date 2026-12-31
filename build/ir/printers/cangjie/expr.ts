@@ -150,7 +150,10 @@ export function coerce(ctx: CangjiePrintContext, r: ExprResult, targetCj: string
         return `${base(r.code, r)}.map({ __x => ${mapped} })`;
     }
     if (targetCj === ANY) {
-        if (isOptionCj(from)) return `${RT.optToAny}(${base(r.code, r)})`;
+        if (isOptionCj(from)) {
+            if (isListCj(from.slice(1))) return `${RT.optListToAny}(${base(r.code, r)})`;
+            return `${RT.optToAny}(${base(r.code, r)})`;
+        }
         // A Future widened into an Any slot (`promises.push (f)` collecting for a later
         // `await Promise.all`) would be boxed unreachable — Cangjie generics are reified,
         // `as Future<Any>` never matches — so the strictly-serial model resolves it on the
@@ -164,6 +167,9 @@ export function coerce(ctx: CangjiePrintContext, r: ExprResult, targetCj: string
         // `ArrayList<T>` and can never be cast back to `ArrayList<Any>`. Normalise lists to
         // `ArrayList<Any>` on entry (the fromAny bridges all read `ArrayList<Any>`).
         if (isListCj(from)) return anyListOf(base(r.code, r), from);
+        // NaN is the TS-undefined sentinel for a missing Float64 (parseNumber/safeNumber2):
+        // JSON/structures store undefined as null, never a numeric NaN.
+        if (from === 'Float64') return `${RT.floatToAny}(${base(r.code, r)})`;
         // Every other reference type already is an `Any`.
         return pass(r);
     }
@@ -192,6 +198,15 @@ export function coerce(ctx: CangjiePrintContext, r: ExprResult, targetCj: string
         if (inner === 'Nothing') return pass(r);
         return coerce(ctx, { code: `${base(r.code, r)}.getOrThrow()`, cjType: inner, atomic: true }, targetCj, asBase);
     }
+    // A tuple reaching a list slot (OHLCV rows passed to a List[] helper): rebuild the list
+    // element-wise instead of AsArr, which only understands runtime list/dict shapes.
+    const tupleFrom = tupleElementsCj(from);
+    if (tupleFrom !== undefined && isListCj(targetCj)) {
+        const elem = listElemCj(targetCj) ?? ANY;
+        const wrapped = base(r.code, r);
+        const items = tupleFrom.map((t, i) => coerce(ctx, { code: `${wrapped}[${i}]`, cjType: t, atomic: true }, elem));
+        return `ArrayList<${elem}>([${items.join(', ')}])`;
+    }
     // An IR-typed dict reaching a list parameter (or the reverse): the TS value was `any`, so the
     // runtime shape decides — the bridge throws where JS would hit "not a function"/"not iterable".
     if (isListCj(targetCj) && !isListCj(from)) {
@@ -201,6 +216,7 @@ export function coerce(ctx: CangjiePrintContext, r: ExprResult, targetCj: string
         return `${RT.asArr}(${base(r.code, r)})`;
     }
     if (targetCj === RT.dictType && isListCj(from)) return `ListParams(${anyListOf(base(r.code, r), from)})`;
+    if (targetCj === '?Float64' && from === 'Float64') return `${RT.floatToOpt}(${base(r.code, r)})`;
     if (isOptionCj(targetCj)) return coerce(ctx, r, targetCj.slice(1), asBase);
     if (from === 'Int64' && targetCj === 'Float64') return floatOperand(r);
     if (from === 'Float64' && targetCj === 'Int64') return `${RT.toInt}(${r.code})`;
@@ -620,6 +636,8 @@ function arrayLitExpr(ctx: CangjiePrintContext, e: Extract<IRExpr, { kind: 'arra
             // Into an Option element slot a bare value must be boxed explicitly: the literal's
             // array type has to be `Array<?T>` to feed the `ArrayList<?T>` constructor.
             if (isOptionCj(elemCj) && !isOptionCj(p.cjType) && p.cjType !== ANY) {
+                // Float64->?Float64 already went through FloatToOpt (NaN sentinel -> None).
+                if (elemCj === '?Float64' && p.cjType === 'Float64') return code;
                 return `Option<${elemCj.slice(1)}>.Some(${code})`;
             }
             return code;
@@ -1089,7 +1107,8 @@ export function printExpr(ctx: CangjiePrintContext, e: IRExpr, hint?: IRType): E
         if (isOptionCj(t.cjType)) {
             return { code: `${base(t.code, t)}.getOrThrow().${cjIdent(e.prop)}`, cjType: cj, atomic: true };
         }
-        return { code: `${base(t.code, t)}.${cjIdent(e.prop)}`, cjType: cj, atomic: true };
+        const readCj = t.cjType === 'Precise' && e.prop === 'decimals' ? 'Float64' : cj;
+        return { code: `${base(t.code, t)}.${cjIdent(e.prop)}`, cjType: readCj, atomic: true };
     }
     case 'propSet': {
         const v = printExpr(ctx, e.value);
@@ -1102,9 +1121,10 @@ export function printExpr(ctx: CangjiePrintContext, e: IRExpr, hint?: IRType): E
             ctx.emitPrelude(`${asDict(ctx, e.target)}.${RT.dict.set}(${cjStringLit(e.prop)}, ${dictSlot(ctx, v)})`);
         } else {
             const t = printExpr(ctx, e.target);
+            const fieldCj = t.cjType === 'Precise' && e.prop === 'decimals' ? 'Float64' : cjType(e.type);
             ctx.emitPrelude(t.cjType === ANY
                 ? `${RT.setProp}(${t.code}, ${cjStringLit(e.prop)}, ${coerce(ctx, v, ANY)})`
-                : `${base(t.code, t)}.${cjIdent(e.prop)} = ${coerce(ctx, v, cjType(e.type))}`);
+                : `${base(t.code, t)}.${cjIdent(e.prop)} = ${coerce(ctx, v, fieldCj)}`);
         }
         return v;
     }
@@ -1119,7 +1139,9 @@ export function printExpr(ctx: CangjiePrintContext, e: IRExpr, hint?: IRType): E
             return { code: `${RT.uShr}(${intoDomain(printExpr(ctx, e.left), 'int').code}, ${intoDomain(printExpr(ctx, e.right!), 'int').code})`, cjType: 'Int64', atomic: true };
         }
         if (e.op === 'pow') {
-            return domainResult(`${intoDomain(printExpr(ctx, e.left), 'float').code} ** ${intoDomain(printExpr(ctx, e.right!), 'float').code}`, 'float', e.type, PREC.unary);
+            const lr = intoDomain(printExpr(ctx, e.left), 'float');
+            const rr = intoDomain(printExpr(ctx, e.right!), 'float');
+            return domainResult(`(${lr.code}) ** (${rr.code})`, 'float', e.type, PREC.unary);
         }
         if (e.right === undefined) {
             const r = printExpr(ctx, e.left);
@@ -1308,10 +1330,12 @@ export function printExpr(ctx: CangjiePrintContext, e: IRExpr, hint?: IRType): E
         return domainResult(e.op === 'round' ? `${RT.jsRound}(${arg})` : `${e.op}(${arg})`, 'float', e.type, PREC.unary, integral);
     }
     case 'mathBinary': {
-        const a = intoDomain(printExpr(ctx, e.left), 'float').code;
-        const b = intoDomain(printExpr(ctx, e.right), 'float').code;
+        const lr = intoDomain(printExpr(ctx, e.left), 'float');
+        const rr = intoDomain(printExpr(ctx, e.right), 'float');
+        const a = lr.code;
+        const b = rr.code;
         ctx.useImport('std.math');
-        return domainResult(e.op === 'pow' ? `${a} ** ${b}` : `${e.op}(${a}, ${b})`, 'float', e.type, PREC.unary);
+        return domainResult(e.op === 'pow' ? `(${a}) ** (${b})` : `${e.op}(${a}, ${b})`, 'float', e.type, PREC.unary);
     }
     case 'parseInt': {
         const radix = e.radix === undefined ? '' : `, ${indexOperand(ctx, e.radix)}`;
@@ -1443,7 +1467,12 @@ export function printExpr(ctx: CangjiePrintContext, e: IRExpr, hint?: IRType): E
             const t = printExpr(ctx, e.targetExpr);
             owner = `${base(t.code, t)}.`;
         }
-        const args = e.args.map((a) => printExpr(ctx, a).code).join(', ');
+        const args = e.args.map((a) => {
+            const r = printExpr(ctx, a);
+            // Runtime/error constructors take concrete scalar parameters; an Option reaching a
+            // constructor argument is an IR-narrowed value, unwrap it like any value sink.
+            return isOptionCj(r.cjType) ? coerce(ctx, r, r.cjType.slice(1)) : r.code;
+        }).join(', ');
         return { code: `${owner}${name}(${args})`, cjType: name, atomic: true };
     }
     case 'awaitExpr': {
@@ -1485,6 +1514,13 @@ export function printExpr(ctx: CangjiePrintContext, e: IRExpr, hint?: IRType): E
     case 'cast': {
         const target = cjType(e.targetType);
         const inner = printExpr(ctx, e.expr);
+        // A TS `x as T` assertion is compile-time only: when x is a nullable value the runtime
+        // value may still be undefined. Keep the Option so an `Any` sink receives NULL (e.g.
+        // `safeString (statuses, status as string, status)`), while value positions unwrap via
+        // coerce's normal getOrThrow bridge.
+        if (isOptionCj(inner.cjType) && !isOptionCj(target)) {
+            return { code: base(inner.code, inner), cjType: inner.cjType, atomic: true };
+        }
         // `T` printed into a `?T` target is a no-op (Cangjie boxes implicitly): the value keeps
         // its own type, so report that instead of claiming an Option.
         const actual = isOptionCj(target) && inner.cjType === target.slice(1) ? inner.cjType : target;

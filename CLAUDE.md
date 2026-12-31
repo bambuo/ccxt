@@ -361,7 +361,7 @@ npm run ws-tests-rust -- <ex>                # Rust WS static tests
 # Cangjie:
 npm run test-cangjie                          # printer + IR unit tests
 npm run test-cangjie-selftest                 # cangjie/src/selftest.cj runtime selftest
-npm run test-cangjie-offline                  # static request+response fixtures (representative: bitstamp coinbase kraken)
+npm run test-cangjie-offline                  # static request+response fixtures (representative: bitstamp coinbase kraken bitvavo bithumb bitso okx extended delta hollaex)
 npm run id-tests-cangjie                      # offline brokerId tests (all 30 official exchanges; CANGJIE_ID_EXCHANGES overrides)
 npm run test-base-rest-cangjie                # base tests entry (runtime selftest)
 npm run request-cangjie -- <ex> && npm run response-cangjie -- <ex>  # per-exchange fixture lane

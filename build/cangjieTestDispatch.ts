@@ -17,6 +17,7 @@
 // omitted trailing arguments like `timeframe = '1m'` / `params = {}`).
 
 import fs from 'node:fs';
+import ts from 'typescript6';
 
 const input = fs.readFileSync(0, 'utf8');
 
@@ -259,23 +260,151 @@ function defaultExpr(param: ParamSig): string {
     throw new Error(`cangjieTestDispatch: unsupported default for parameter '${param.name}: ${t}'`);
 }
 
-function argExpr(param: ParamSig, index: number): string {
+// TS default initializers are lost in the generated Cangjie signatures (open methods cannot
+// declare default parameters), while the official static fixtures rely on them when a trailing
+// argument is omitted or null. Parse the TS class chain in the same derived -> base order.
+interface TsDefault {
+    kind: 'none' | 'undefined' | 'null' | 'string' | 'number' | 'bool' | 'dict' | 'list' | 'unknown';
+    value?: string | number | boolean;
+    raw?: string;
+}
+
+function findTsFileForSource(name: string): string | undefined {
+    const base = name.replace(/\.cj$/, '');
+    if (base === 'exchange_base') return 'ts/src/base/Exchange.ts';
+    if (base.endsWith('_api')) return undefined;
+    const candidates = [`ts/src/${base}.ts`, `ts/src/pro/${base}.ts`, `ts/src/prediction/${base}.ts`];
+    if (base.endsWith('_pro')) {
+        const id = base.slice(0, -4);
+        candidates.unshift(`ts/src/pro/${id}.ts`, `ts/src/${id}.ts`);
+    }
+    return candidates.find((p) => fs.existsSync(p));
+}
+
+function extractTsDefault(param: ts.ParameterDeclaration, sf: ts.SourceFile): TsDefault {
+    const init = param.initializer;
+    if (init === undefined) return { kind: 'none' };
+    if (ts.isStringLiteral(init) || ts.isNoSubstitutionTemplateLiteral(init)) {
+        return { kind: 'string', value: init.text };
+    }
+    if (ts.isNumericLiteral(init)) {
+        return { kind: 'number', value: Number(init.text) };
+    }
+    if (ts.isPrefixUnaryExpression(init) && init.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(init.operand)) {
+        return { kind: 'number', value: -Number(init.operand.text) };
+    }
+    if (init.kind === ts.SyntaxKind.TrueKeyword) return { kind: 'bool', value: true };
+    if (init.kind === ts.SyntaxKind.FalseKeyword) return { kind: 'bool', value: false };
+    if (init.kind === ts.SyntaxKind.NullKeyword) return { kind: 'null' };
+    if (ts.isIdentifier(init) && init.text === 'undefined') return { kind: 'undefined' };
+    if (ts.isObjectLiteralExpression(init) && init.properties.length === 0) return { kind: 'dict' };
+    if (ts.isArrayLiteralExpression(init) && init.elements.length === 0) return { kind: 'list' };
+    return { kind: 'unknown', raw: init.getText(sf) };
+}
+
+function parseTsMethodDefaults(text: string, path: string): Map<string, TsDefault[]> {
+    const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const out = new Map<string, TsDefault[]>();
+    const visit = (node: ts.Node): void => {
+        if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) {
+            for (const member of node.members) {
+                if (!ts.isMethodDeclaration(member) || member.name === undefined) continue;
+                const name = member.name.getText(sf).replace(/^['"]|['"]$/g, '');
+                if (out.has(name)) continue;
+                out.set(name, member.parameters.map((p) => extractTsDefault(p, sf)));
+            }
+        }
+        ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    return out;
+}
+
+const tsDefaultsByMethod = new Map<string, TsDefault[]>();
+for (const source of sources) {
+    const tsPath = findTsFileForSource(source.name);
+    if (tsPath === undefined) continue;
+    let text = '';
+    try {
+        text = fs.readFileSync(tsPath, 'utf8');
+    } catch {
+        continue;
+    }
+    for (const [method, defaults] of parseTsMethodDefaults(text, tsPath)) {
+        if (!tsDefaultsByMethod.has(method)) {
+            tsDefaultsByMethod.set(method, defaults);
+        }
+    }
+}
+
+function formatCjNumber(value: number): string {
+    const text = String(value);
+    return text.includes('.') || text.includes('e') || text.includes('E') ? text : `${text}.0`;
+}
+
+function cjStringLit(value: string): string {
+    return '"' + value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\$\{/g, '\\${').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t') + '"';
+}
+
+function cjDefaultFor(param: ParamSig, index: number, tsParams: TsDefault[] | undefined): string {
+    const t = param.type;
+    const d = tsParams?.[index] ?? { kind: 'none' as const };
+    if (t === 'String') {
+        if (d.kind === 'string') return cjStringLit(String(d.value));
+        return param.name === 'timeframe' ? '"1m"' : '""';
+    }
+    if (t === '?String') {
+        if (d.kind === 'string') return `Some(${cjStringLit(String(d.value))})`;
+        return 'None';
+    }
+    if (t === 'Float64') {
+        if (d.kind === 'number') return formatCjNumber(Number(d.value));
+        return '0.0';
+    }
+    if (t === '?Float64') {
+        if (d.kind === 'number') return `Some(${formatCjNumber(Number(d.value))})`;
+        return 'None';
+    }
+    if (t === 'Int64') {
+        if (d.kind === 'number') return String(Math.trunc(Number(d.value)));
+        return '0';
+    }
+    if (t === '?Int64') {
+        if (d.kind === 'number') return `Some(${Math.trunc(Number(d.value))})`;
+        return 'None';
+    }
+    if (t === 'Bool') {
+        if (d.kind === 'bool') return d.value ? 'true' : 'false';
+        return 'false';
+    }
+    if (t === 'Dict') return 'Dict()';
+    if (t === 'ArrayList<Dict>') return 'ArrayList<Dict>()';
+    if (t === 'ArrayList<String>') return 'ArrayList<String>()';
+    if (t === 'ArrayList<Any>') return 'ArrayList<Any>()';
+    if (t === '?ArrayList<String>') {
+        if (d.kind === 'list') return 'Some(ArrayList<String>())';
+        return 'None';
+    }
+    return defaultExpr(param);
+}
+
+function argExpr(param: ParamSig, index: number, tsParams: TsDefault[] | undefined): string {
     const t = param.type;
     switch (t) {
         case 'String':
-            return `TestArgStr(args, ${index}, ${defaultExpr(param)})`;
+            return `TestArgStr(args, ${index}, ${cjDefaultFor(param, index, tsParams)})`;
         case '?String':
-            return `TestArgOptStr(args, ${index})`;
+            return `TestArgOptStr(args, ${index}, ${cjDefaultFor(param, index, tsParams)})`;
         case 'Float64':
-            return `TestArgFloat(args, ${index}, 0.0)`;
+            return `TestArgFloat(args, ${index}, ${cjDefaultFor(param, index, tsParams)})`;
         case '?Float64':
-            return `TestArgOptFloat(args, ${index})`;
+            return `TestArgOptFloat(args, ${index}, ${cjDefaultFor(param, index, tsParams)})`;
         case 'Int64':
-            return `TestArgInt(args, ${index}, 0)`;
+            return `TestArgInt(args, ${index}, ${cjDefaultFor(param, index, tsParams)})`;
         case '?Int64':
-            return `TestArgOptInt(args, ${index})`;
+            return `TestArgOptInt(args, ${index}, ${cjDefaultFor(param, index, tsParams)})`;
         case 'Bool':
-            return `TestArgBool(args, ${index}, false)`;
+            return `TestArgBool(args, ${index}, ${cjDefaultFor(param, index, tsParams)})`;
         case 'Dict':
             return `TestArgDict(args, ${index})`;
         case 'ArrayList<Dict>':
@@ -283,7 +412,7 @@ function argExpr(param: ParamSig, index: number): string {
         case 'ArrayList<String>':
             return `TestArgStrList(args, ${index})`;
         case '?ArrayList<String>':
-            return `TestArgOptStrList(args, ${index})`;
+            return `TestArgOptStrList(args, ${index}, ${cjDefaultFor(param, index, tsParams)})`;
         case 'ArrayList<Any>':
             return `TestArgAnyList(args, ${index})`;
         default:
@@ -311,8 +440,9 @@ lines.push('');
 lines.push('    public func invoke(method: String, args: ArrayList<Any>): Any {');
 for (const [method, sig] of sigByMethod.entries()) {
     lines.push(`        if (method == "${method}") {`);
+    const tsParams = tsDefaultsByMethod.get(method);
     sig.params.forEach((param, i) => {
-        lines.push(`            let a${i} = ${argExpr(param, i)}`);
+        lines.push(`            let a${i} = ${argExpr(param, i, tsParams)}`);
     });
     const argNames = sig.params.map((_, i) => `a${i}`).join(', ');
     const call = `this.concrete.${method}(${argNames})`;

@@ -96,6 +96,8 @@ public open class Exchange {
     public var isSandboxModeEnabled: Bool = false
     public var verbose: Bool = false
     public var validateServerSsl: Bool = true
+    /** Used by checkAddress (TS default 1). */
+    public var minFundingAddressLength: Int64 = 1
     public var login: String = ""
     public var last_http_response: ?String = None
     // config/response bookkeeping (mirrors the TS base fields folded from describe + userConfig)
@@ -120,6 +122,9 @@ public open class Exchange {
     public var enableFetchMock: Bool = false
     public var fetchMockResponse: Any = NULL
     public var fetchMockByUrl: ?Dict = None
+    /** Request-fixture mode: stop after the first captured request (TS aborts at the fake proxy). */
+    public var stopAfterFirstRequest: Bool = false
+    public var fetchMockCount: Int64 = 0
     public var reduceFees: Bool = true
     public var userAgent: Any = NULL
     public var origin: String = "*"
@@ -387,7 +392,9 @@ public open class Exchange {
             }
             if (let Some(d) <- (v as Dict)) {
                 if (let Some(prevDict) <- prev) {
-                    Exchange.deepMergeInto(prevDict, d)
+                    let merged = Dict(prevDict)
+                    Exchange.deepMergeInto(merged, d)
+                    target.add(k, merged)
                 } else {
                     target.add(k, v)
                 }
@@ -878,24 +885,58 @@ public open class Exchange {
     }
 
     public open func parseDepositWithdrawFees(response: Any, codes: ?ArrayList<String>, currencyIdKey: ?String): Dict {
-        let result = Dict()
+        let depositWithdrawFees = Dict()
         if (let Some(list) <- (response as ArrayList<Any>)) {
             for (i in 0..list.size) {
-                if (let Some(entry) <- (list[i] as Dict)) {
-                    let currencyIdKeyResolved = currencyIdKey ?? "currency"
-                    let id = this.safeString(entry, currencyIdKeyResolved, None)
-                    if (let Some(c) <- id) {
-                        result.add(c, this.parseDepositWithdrawFee(entry, None))
+                if (let Some(dictionary) <- (list[i] as Dict)) {
+                    var currencyId: ?String = None
+                    if (let Some(key) <- currencyIdKey) {
+                        currencyId = this.safeString(dictionary, key, None)
+                    }
+                    let currency = this.safeCurrency(currencyId, None)
+                    let code = this.safeString(currency, "code", None)
+                    var allowed = codes.isNone()
+                    if (let Some(codeList) <- codes) {
+                        if (let Some(c) <- code) {
+                            allowed = codeList.contains(c)
+                        }
+                    }
+                    if (allowed && code.isSome()) {
+                        depositWithdrawFees.add(code.getOrThrow(), this.parseDepositWithdrawFee(dictionary, Some(currency)))
                     }
                 }
             }
+            return depositWithdrawFees
         }
-        result
+        let dictResponse = this.`extend`(Dict(), response)
+        for (currencyId in dictResponse.keys()) {
+            let currency = this.safeCurrency(Some(currencyId), None)
+            let code = this.safeString(currency, "code", None)
+            var allowed = codes.isNone()
+            if (let Some(codeList) <- codes) {
+                if (let Some(c) <- code) {
+                    allowed = codeList.contains(c)
+                }
+            }
+            if (allowed && code.isSome()) {
+                let entryRaw = dictResponse.jsGet(currencyId)
+                if (let Some(entry) <- (entryRaw as Dict)) {
+                    depositWithdrawFees.add(code.getOrThrow(), this.parseDepositWithdrawFee(entry, Some(currency)))
+                }
+            }
+        }
+        depositWithdrawFees
     }
 
     /** depositWithdrawFee: the unified { network, deposit, withdraw } triple. */
     public open func depositWithdrawFee(info: ?Dict): Dict {
-        throw NotSupported("${this.id} depositWithdrawFee() is not supported yet")
+        let infoAny: Any = if (let Some(i) <- info) { i } else { NULL }
+        Dict([
+            ("info", infoAny),
+            ("withdraw", Dict([("fee", NULL), ("percentage", NULL)])),
+            ("deposit", Dict([("fee", NULL), ("percentage", NULL)])),
+            ("networks", Dict())
+        ])
     }
 
     /** handleMarginModeAndParams: `marginMode` through the string option/params machinery. */
@@ -1163,16 +1204,28 @@ public open class Exchange {
             this.filterBySinceLimit(this.sortBy(uniqueResults, key, false, 0, 1.0), since, limit, key, false)
         }
     }
-    /** safeStringList: every listed key read as a string, misses skipped. */
-    public open func safeStringList(o: Any, keys: ArrayList<Any>): ArrayList<String> {
-        let out = ArrayList<String>()
-        for (i in 0..keys.size) {
-            let v = SafeValue(o, keys[i])
-            if (let Some(s) <- (v as String)) {
-                out.add(s)
-            }
+    /** TS safeStringList: a string value becomes a one-element list, a list value is returned as-is. */
+    public open func safeStringList(o: Any, keys: ArrayList<Any>): ?ArrayList<String> {
+        let str = this.safeStringN(o, keys, None)
+        if (let Some(s) <- str) {
+            return Some(ArrayList<String>([s]))
         }
-        out
+        let found = this.safeListN(o, keys, None)
+        if (let Some(list) <- found) {
+            let out = ArrayList<String>()
+            for (i in 0..list.size) {
+                let item = list[i]
+                if (let Some(s) <- (item as String)) {
+                    out.add(s)
+                } else if (let Some(f) <- (item as Float64)) {
+                    out.add(AnyToStr(f))
+                } else if (let Some(k) <- (item as Int64)) {
+                    out.add(AnyToStr(k))
+                }
+            }
+            return Some(out)
+        }
+        None
     }
 
     /** loadTimeDifference: server-clock offset in ms stored at options.timeDifference. */
@@ -1452,7 +1505,7 @@ public open class Exchange {
     // -----------------------------------------------------------------------
 
     public open func account(): Dict {
-        Dict([("free", 0.0), ("used", 0.0), ("total", 0.0)])
+        Dict([("free", NULL), ("used", NULL), ("total", NULL)])
     }
 
     /** TS safeBalance: derives free/used/total/debt per currency and parses numbers. */
@@ -1651,11 +1704,22 @@ public open class Exchange {
     }
 
     public open func currency(code: ?String): Dict {
-        let currencies = this.currencies
-        if (let Some(c) <- (currencies.get(code.getOrThrow()))) {
-            return AsDict(c)
+        if (code.isNone()) {
+            throw ArgumentsRequired("${this.id} currency() requires a code argument")
         }
-        throw BadSymbol("currency not found: ${code ?? "undefined"}")
+        let codeValue = code.getOrThrow()
+        if (this.currencies.size == 0) {
+            throw ExchangeError("${this.id} currencies not loaded")
+        }
+        if (this.currencies.contains(codeValue)) {
+            return AsDict(this.currencies.jsGet(codeValue))
+        }
+        if (let Some(byId) <- this.currencies_by_id) {
+            if (byId.contains(codeValue)) {
+                return AsDict(byId.jsGet(codeValue))
+            }
+        }
+        throw ExchangeError("${this.id} does not have currency code ${codeValue}")
     }
 
     public open func safeSymbol(marketId: ?String, market: ?Dict, delimiter: ?String, marketType: ?String): String {
@@ -2202,15 +2266,36 @@ public open class Exchange {
     }
 
     public open func parseDepositAddresses(addresses: ArrayList<Any>, codes: ?ArrayList<String>, indexed: Bool, params: Dict): ArrayList<Dict> {
-        let out = ArrayList<Dict>()
-        for (a in addresses) {
-            out.add(this.parseDepositAddress(AsDict(a), None))
+        var result = ArrayList<Dict>()
+        for (i in 0..addresses.size) {
+            let parsed = this.parseDepositAddress(this.safeDict(addresses, i, Dict()), None)
+            let address = this.`extend`(parsed, params)
+            var keep = true
+            if (let Some(codeList) <- codes) {
+                let currency = this.safeString(address, "currency", None)
+                if (let Some(cur) <- currency) {
+                    keep = codeList.contains(cur)
+                } else {
+                    keep = false
+                }
+            }
+            if (keep) {
+                result.add(address)
+            }
         }
-        out
+        if (indexed) {
+            let filtered = this.filterByArray(AnyList(result), "currency", NULL, Option<Bool>.Some(true))
+            let out = ArrayList<Dict>()
+            for (item in this.toArray(filtered)) {
+                out.add(AsDict(item))
+            }
+            return out
+        }
+        result
     }
 
     public open func parseDepositAddress(depositAddress: Dict, currency: ?Dict): Dict {
-        depositAddress
+        throw NotSupported("${this.id} parseDepositAddress() is not supported yet")
     }
 
     public open func requiredCredentialValue(key: String): Any {
@@ -2779,28 +2864,65 @@ public open class Exchange {
      */
     public open func safeCurrencyStructure(currency: Dict): Dict {
         let out = Dict(currency)
-        let networks = this.safeDict(out, "networks", Dict())
-        for (key in networks.keys()) {
-            let network = AsDict(networks.jsGet(key))
-            let deposit = this.safeBool(network, "deposit", None)
-            let currencyDeposit = this.safeBool(out, "deposit", None)
-            if (currencyDeposit.isNone() || deposit == Some(true)) {
-                out.add("deposit", (deposit ?? NULL))
-            }
-            let withdraw = this.safeBool(network, "withdraw", None)
-            let currencyWithdraw = this.safeBool(out, "withdraw", None)
-            if (currencyWithdraw.isNone() || withdraw == Some(true)) {
-                out.add("withdraw", (withdraw ?? NULL))
-            }
-            let active = this.safeBool(network, "active", None)
-            let currencyActive = this.safeBool(out, "active", None)
-            if (currencyActive.isNone() || active == Some(true)) {
-                out.add("active", (active ?? NULL))
-            }
-            let fee = this.safeNumber(network, "fee", None)
-            let currencyFee = this.safeNumber(out, "fee", None)
-            if (currencyFee.isNone()) {
-                out.add("fee", (fee ?? NULL))
+        if (out.contains("networks")) {
+            let networks = this.safeDict(out, "networks", Dict())
+            for (key in networks.keys()) {
+                let network = this.safeDict(networks, key, Dict())
+                let deposit = this.safeBool(network, "deposit", None)
+                let currencyDeposit = this.safeBool(out, "deposit", None)
+                if (currencyDeposit.isNone() || deposit == Some(true)) {
+                    out.add("deposit", (deposit ?? NULL))
+                }
+                let withdraw = this.safeBool(network, "withdraw", None)
+                let currencyWithdraw = this.safeBool(out, "withdraw", None)
+                if (currencyWithdraw.isNone() || withdraw == Some(true)) {
+                    out.add("withdraw", (withdraw ?? NULL))
+                }
+                // find lowest fee (which is more desired)
+                let fee = this.safeString(network, "fee", None)
+                let feeMain = this.safeString(out, "fee", None)
+                if (feeMain.isNone() || Precise.stringLt(fee, feeMain)) {
+                    out.add("fee", OptToAny(this.parseNumberOpt(OptToAny(fee))))
+                }
+                // find lowest precision (which is more desired)
+                let precision = this.safeString(network, "precision", None)
+                let precisionMain = this.safeString(out, "precision", None)
+                if (precisionMain.isNone() || Precise.stringGt(precision, precisionMain)) {
+                    out.add("precision", OptToAny(this.parseNumberOpt(OptToAny(precision))))
+                }
+                // limits
+                let limits = this.safeDict(network, "limits", Dict())
+                let limitsMain = this.safeDict(out, "limits", Dict())
+                let limitsDeposit = this.safeDict(limits, "deposit", Dict())
+                let limitsDepositMain = this.safeDict(limitsMain, "deposit", Dict())
+                let limitsDepositNew = Dict()
+                let limitsDepositMin = this.safeString(limitsDeposit, "min", None)
+                let limitsDepositMax = this.safeString(limitsDeposit, "max", None)
+                let limitsDepositMinMain = this.safeString(limitsDepositMain, "min", None)
+                let limitsDepositMaxMain = this.safeString(limitsDepositMain, "max", None)
+                if (limitsDepositMinMain.isNone() || Precise.stringLt(limitsDepositMin, limitsDepositMinMain)) {
+                    limitsDepositNew.add("min", OptToAny(this.parseNumberOpt(OptToAny(limitsDepositMin))))
+                }
+                if (limitsDepositMaxMain.isNone() || Precise.stringGt(limitsDepositMax, limitsDepositMaxMain)) {
+                    limitsDepositNew.add("max", OptToAny(this.parseNumberOpt(OptToAny(limitsDepositMax))))
+                }
+                let limitsWithdraw = this.safeDict(limits, "withdraw", Dict())
+                let limitsWithdrawMain = this.safeDict(limitsMain, "withdraw", Dict())
+                let limitsWithdrawNew = Dict()
+                let limitsWithdrawMin = this.safeString(limitsWithdraw, "min", None)
+                let limitsWithdrawMax = this.safeString(limitsWithdraw, "max", None)
+                let limitsWithdrawMinMain = this.safeString(limitsWithdrawMain, "min", None)
+                let limitsWithdrawMaxMain = this.safeString(limitsWithdrawMain, "max", None)
+                if (limitsWithdrawMinMain.isNone() || Precise.stringLt(limitsWithdrawMin, limitsWithdrawMinMain)) {
+                    limitsWithdrawNew.add("min", OptToAny(this.parseNumberOpt(OptToAny(limitsWithdrawMin))))
+                }
+                if (limitsWithdrawMaxMain.isNone() || Precise.stringGt(limitsWithdrawMax, limitsWithdrawMaxMain)) {
+                    limitsWithdrawNew.add("max", OptToAny(this.parseNumberOpt(OptToAny(limitsWithdrawMax))))
+                }
+                let mergedDeposit = this.`extend`(limitsDepositMain, limitsDepositNew)
+                let mergedWithdraw = this.`extend`(limitsWithdrawMain, limitsWithdrawNew)
+                let mergedLimits = this.`extend`(limitsMain, Dict([("deposit", mergedDeposit), ("withdraw", mergedWithdraw)]))
+                out.add("limits", mergedLimits)
             }
         }
         // TS safeCurrencyStructure default key set (undefined placeholders become explicit nulls here).
@@ -2823,6 +2945,10 @@ public open class Exchange {
     }
 
     public open func parseTicker(ticker: Dict, market: ?Dict): Dict {
+        this.parseTicker(Option<Dict>.Some(ticker), market)
+    }
+
+    public open func parseTicker(ticker: ?Dict, market: ?Dict): Dict {
         throw NotSupported("${this.id} parseTicker() is not supported yet")
     }
 
@@ -2869,7 +2995,15 @@ public open class Exchange {
     }
 
     public open func parseOHLCV(ohlcv: Any, market: ?Dict): (?Float64, ?Float64, ?Float64, ?Float64, ?Float64, ?Float64) {
-        throw NotSupported("${this.id} parseOHLCV() is not supported yet")
+        if (IsArr(ohlcv)) {
+            let row = AsArr(ohlcv)
+            let rawTs = this.safeInteger(AnyList(row), 0, None)
+            let ts: ?Float64 = if (let Some(t) <- rawTs) { Some(Float64(t)) } else { None }
+            return (ts, this.safeNumber(AnyList(row), 1, None), this.safeNumber(AnyList(row), 2, None), this.safeNumber(AnyList(row), 3, None), this.safeNumber(AnyList(row), 4, None), this.safeNumber(AnyList(row), 5, None))
+        }
+        let rawTs = this.safeInteger(ohlcv, "timestamp", None)
+        let ts: ?Float64 = if (let Some(t) <- rawTs) { Some(Float64(t)) } else { None }
+        (ts, this.safeNumber(ohlcv, "open", None), this.safeNumber(ohlcv, "high", None), this.safeNumber(ohlcv, "low", None), this.safeNumber(ohlcv, "close", None), this.safeNumber(ohlcv, "volume", None))
     }
 
     public open func parseOHLCVs(ohlcvs: ?ArrayList<Any>, market: ?Dict, timeframe: String, since: ?Int64, limit: ?Int64, tail: ?Bool): ArrayList<(?Float64, ?Float64, ?Float64, ?Float64, ?Float64, ?Float64)> {
@@ -2920,19 +3054,34 @@ public open class Exchange {
         var out = filtered
         if (let Some(lim) <- limit) {
             let sizeN = filtered.size
-            if (sizeN > lim) {
+            if (sizeN > 0) {
+                var ascending = true
+                let (firstTs, a1, a2, a3, a4, a5) = filtered[0]
+                let (lastTs, b1, b2, b3, b4, b5) = filtered[sizeN - 1]
+                if (firstTs.isSome() && lastTs.isSome()) {
+                    ascending = lastTs.getOrThrow() >= firstTs.getOrThrow()
+                }
+                let isTail = tail ?? false
+                let takeFirst = if (isTail) {
+                    false
+                } else if (since.isSome()) {
+                    ascending
+                } else {
+                    !ascending
+                }
                 let cut = ArrayList<(?Float64, ?Float64, ?Float64, ?Float64, ?Float64, ?Float64)>()
-                if (tail ?? false) {
-                    var start = sizeN - lim
-                    while (start < sizeN) {
-                        cut.add(filtered[start])
-                        start += 1
+                if (takeFirst) {
+                    var idx = 0
+                    let resolved = if (lim > sizeN) { sizeN } else { lim }
+                    while (idx < resolved) {
+                        cut.add(filtered[idx])
+                        idx += 1
                     }
                 } else {
-                    var start2 = 0
-                    while (start2 < lim) {
-                        cut.add(filtered[start2])
-                        start2 += 1
+                    var idx = if (lim >= sizeN) { 0 } else { sizeN - lim }
+                    while (idx < sizeN) {
+                        cut.add(filtered[idx])
+                        idx += 1
                     }
                 }
                 out = cut
@@ -3087,17 +3236,78 @@ public open class Exchange {
         this.queryStringify(params, true, false, true)
     }
 
-    /** safeCurrency: a currency row from the loaded table (markets layer pending). */
+    /** safeCurrency: cached currency by id, otherwise a minimal structure with its code. */
     public open func safeCurrency(currencyId: ?String, currency: ?Dict): Dict {
-        if (let Some(c) <- currency) {
-            return c
+        if (currencyId.isNone() && currency.isSome()) {
+            return currency.getOrThrow()
         }
-        Dict()
+        if (let Some(id) <- currencyId) {
+            if (let Some(byId) <- this.currencies_by_id) {
+                if (let Some(cached) <- (byId.jsGet(id) as Dict)) {
+                    return cached
+                }
+            }
+        }
+        var code: ?String = currencyId
+        if (let Some(id) <- currencyId) {
+            code = Some(this.commonCurrencyCode(id.toAsciiUpper()))
+        }
+        this.safeCurrencyStructure(Dict([
+            ("id", OptToAny(currencyId)),
+            ("code", OptToAny(code)),
+            ("precision", NULL)
+        ]))
     }
 
-    /** safeLedgerEntry: the entry with the unified slots normalised (identity for now). */
+    /** safeLedgerEntry: fills direction/before/after/fee and the unified ledger slots. */
     public open func safeLedgerEntry(entry: Any, currency: ?Dict): Dict {
-        AsDict(entry)
+        let currencyResolved: Dict = this.safeCurrency(None, currency)
+        var direction: ?String = this.safeString(entry, "direction", None)
+        var before: ?String = this.safeString(entry, "before", None)
+        var after: ?String = this.safeString(entry, "after", None)
+        let amount: ?String = this.safeString(entry, "amount", None)
+        if (amount.isSome()) {
+            if (before.isNone() && after.isSome()) {
+                before = Precise.stringSub(after, amount)
+            } else if (before.isSome() && after.isNone()) {
+                after = Precise.stringAdd(before, amount)
+            }
+        }
+        if (before.isSome() && after.isSome()) {
+            if (direction.isNone()) {
+                if (Precise.stringGt(before, after)) {
+                    direction = Some("out")
+                }
+                if (Precise.stringGt(after, before)) {
+                    direction = Some("in")
+                }
+            }
+        }
+        let rawFee: ?Dict = this.safeDict(entry, "fee", None)
+        var fee: ?Dict = None
+        if (let Some(rawFeeValue) <- rawFee) {
+            fee = Some(this.parseFeeNumeric(rawFeeValue))
+        }
+        let timestamp: ?Int64 = this.safeInteger(entry, "timestamp", None)
+        let info: Dict = this.safeDict(entry, "info", Dict())
+        let currencyCode: ?String = this.safeString(currencyResolved, "code", None)
+        Dict([
+            ("id", OptToAny(this.safeString(entry, "id", None))),
+            ("timestamp", OptToAny(timestamp)),
+            ("datetime", OptToAny(this.iso8601(OptToAny(timestamp)))),
+            ("direction", OptToAny(direction)),
+            ("account", OptToAny(this.safeString(entry, "account", None))),
+            ("referenceId", OptToAny(this.safeString(entry, "referenceId", None))),
+            ("referenceAccount", OptToAny(this.safeString(entry, "referenceAccount", None))),
+            ("type", OptToAny(this.safeString(entry, "type", None))),
+            ("currency", OptToAny(currencyCode)),
+            ("amount", OptToAny(this.parseNumberOpt(OptToAny(amount)))),
+            ("before", OptToAny(this.parseNumberOpt(OptToAny(before)))),
+            ("after", OptToAny(this.parseNumberOpt(OptToAny(after)))),
+            ("status", OptToAny(this.safeString(entry, "status", None))),
+            ("fee", OptToAny(fee)),
+            ("info", info)
+        ])
     }
 
     /** safeLiquidation: the row with symbol/timestamp filled from the market. */
@@ -3273,34 +3483,33 @@ public open class Exchange {
         if (let Some(list) <- (response as ArrayList<Any>)) {
             for (i in 0..list.size) {
                 if (let Some(entry) <- (list[i] as Dict)) {
-                    result.add(this.parseOpenInterestHistory(entry, market))
+                    result.add(this.parseOpenInterest(entry, market))
                 }
             }
         }
-        this.filterBySinceLimit(AnyList(result), since, limit, "timestamp", false).map({ __x => AsDict(__x) })
+        let sorted = this.sortBy(AnyList(result), "timestamp", false, 0, Float64(1.0))
+        let symbol = this.safeString(market, "symbol", None)
+        let filtered = this.filterBySymbolSinceLimit(sorted, symbol, since, limit, false)
+        let out = ArrayList<Dict>()
+        for (item in filtered) { out.add(AsDict(item)) }
+        out
     }
 
-    /** safeOpenInterest: the interest row with symbol/timestamp slots filled from the market. */
+    /** safeOpenInterest: fill the unified open-interest slots with their defaults. */
     public open func safeOpenInterest(interest: Dict, market: ?Dict): Dict {
-        let out = Dict(interest)
-        var symbol = this.safeString(out, "symbol", None)
+        var symbol = this.safeString(interest, "symbol", None)
         if (symbol.isNone()) {
-            if (let Some(m) <- market) {
-                let fromMarket = this.safeString(m, "symbol", None)
-                if (let Some(s) <- fromMarket) {
-                    out.add("symbol", s)
-                    symbol = Some(s)
-                }
-            }
+            symbol = this.safeString(market, "symbol", None)
         }
-        if (this.safeInteger(out, "timestamp", None).isNone()) {
-            if (let Some(m2) <- market) {
-                let ts = this.safeInteger(m2, "timestamp", None)
-                if (let Some(t) <- ts) {
-                    out.add("timestamp", t)
-                }
-            }
-        }
+        let out = Dict(interest)
+        out.add("symbol", OptToAny(symbol))
+        out.add("baseVolume", OptToAny(this.safeNumber(interest, "baseVolume", None)))
+        out.add("quoteVolume", OptToAny(this.safeNumber(interest, "quoteVolume", None)))
+        out.add("openInterestAmount", OptToAny(this.safeNumber(interest, "openInterestAmount", None)))
+        out.add("openInterestValue", OptToAny(this.safeNumber(interest, "openInterestValue", None)))
+        out.add("timestamp", OptToAny(this.safeInteger(interest, "timestamp", None)))
+        out.add("datetime", OptToAny(this.safeString(interest, "datetime", None)))
+        out.add("info", SafeValue(interest, "info"))
         out
     }
 
@@ -3821,34 +4030,44 @@ public open class Exchange {
     }
 
     public open func handleUntilOption(key: String, request: Dict, params: Dict, multiplier: Float64): (Dict, Dict) {
-        var until: ?Int64 = None
-        if (let Some(u) <- (SafeValue(params, "until") as Int64)) {
-            until = Some(u)
-        }
-        if (until.isNone()) {
-            if (let Some(u2) <- (SafeValue(params, "till") as Int64)) {
-                until = Some(u2)
-            }
-        }
+        let until = this.safeInteger2(params, "until", "till", None)
         let requestOut = Dict(request)
         if (let Some(u) <- until) {
             requestOut.add(key, ToInt(Float64(u) * multiplier))
         }
-        var paramsOmitted = params
-        if (until.isSome()) {
-            paramsOmitted = this.omit(params, ArrayList<String>(["until", "till"]))
-        }
+        let paramsOmitted = if (until.isSome()) { this.omit(params, ArrayList<String>(["until", "till"])) } else { params }
         (requestOut, paramsOmitted)
     }
 
     public open func checkAddress(address: ?String, code: ?String, tag: ?String): ?String {
-        if (let Some(a) <- address) {
-            if (a.size < 10 || a.jsIndexOf(" ") >= 0) {
-                throw InvalidAddress("${this.id} checkAddress() requires a valid address")
-            }
-            return a
+        if (address.isNone()) {
+            throw InvalidAddress("${this.id} address is undefined")
         }
-        throw InvalidAddress("${this.id} checkAddress() requires a string argument")
+        let a = address.getOrThrow()
+        let chars = this.stringToCharsArray(a)
+        var allSame = chars.size > 0
+        if (chars.size > 1) {
+            let first = chars[0]
+            let rest = chars.jsSlice(1)
+            for (i in 0..rest.size) {
+                if (rest[i] != first) {
+                    allSame = false
+                    break
+                }
+            }
+        }
+        if (allSame || Int64(a.size) < this.minFundingAddressLength || a.jsIndexOf(" ") > -1) {
+            throw InvalidAddress("${this.id} address is invalid or has less than ${this.minFundingAddressLength.toString()} characters: \"${a}\"")
+        }
+        if (let Some(codeValue) <- code) {
+            let tagRequiredCurrencies = this.safeList(this.options, "withdrawTagRequiredCurrencies", ArrayList<Any>())
+            if (this.inArray(codeValue, tagRequiredCurrencies)) {
+                if (tag.isNone()) {
+                    throw ArgumentsRequired("${this.id} withdraw() requires params[\"tag\"] for ${codeValue}")
+                }
+            }
+        }
+        a
     }
 
     public open func implodeHostname(url: String): String {
@@ -4162,6 +4381,430 @@ public open class Exchange {
     public open func getLeverageTiersPaginated(symbol: ?String, params: Dict): Future<ArrayList<Dict>> {
         return spawn {
             throw NotSupported("${this.id} getLeverageTiersPaginated() is not supported yet")
+        }
+    }
+
+    /** TS `has[name] !== undefined && has[name] !== false` (strings like "emulated" count). */
+    public open func hasMethodEnabled(name: String): Bool {
+        let raw = this.has.jsGet(name)
+        if (IsNull(raw)) { return false }
+        if (let Some(b) <- (raw as Bool)) { return b }
+        if (let Some(s) <- (raw as String)) { return s.size > 0 }
+        true
+    }
+
+    public open func createOrder(symbol: String, `type`: String, side: String, amount: Float64, price: ?Float64, params: Dict): Future<Dict> {
+        return spawn {
+            throw NotSupported("${this.id} createOrder() is not supported yet")
+        }
+    }
+
+    public open func cancelOrder(id: String, symbol: ?String, params: Dict): Future<Dict> {
+        return spawn {
+            throw NotSupported("${this.id} cancelOrder() is not supported yet")
+        }
+    }
+
+    public open func editOrder(id: String, symbol: String, `type`: String, side: String, amount: ?Float64, price: ?Float64, params: Dict): Future<Dict> {
+        return spawn {
+            throw NotSupported("${this.id} editOrder() is not supported yet")
+        }
+    }
+
+    public open func fetchOrder(id: String, symbol: ?String, params: Dict): Future<Dict> {
+        return spawn {
+            throw NotSupported("${this.id} fetchOrder() is not supported yet")
+        }
+    }
+
+    public open func fetchFundingRates(symbols: ?ArrayList<String>, params: Dict): Future<Dict> {
+        return spawn {
+            throw NotSupported("${this.id} fetchFundingRates() is not supported yet")
+        }
+    }
+
+    public open func fetchFundingIntervals(symbols: ?ArrayList<String>, params: Dict): Future<Dict> {
+        return spawn {
+            throw NotSupported("${this.id} fetchFundingIntervals() is not supported yet")
+        }
+    }
+
+    public open func fetchMarginModes(symbols: ?ArrayList<String>, params: Dict): Future<Dict> {
+        return spawn {
+            throw NotSupported("${this.id} fetchMarginModes() is not supported yet")
+        }
+    }
+
+    public open func fetchLeverages(symbols: ?ArrayList<String>, params: Dict): Future<Dict> {
+        return spawn {
+            throw NotSupported("${this.id} fetchLeverages() is not supported yet")
+        }
+    }
+
+    public open func fetchLeverageTiers(symbols: ?ArrayList<String>, params: Dict): Future<Dict> {
+        return spawn {
+            throw NotSupported("${this.id} fetchLeverageTiers() is not supported yet")
+        }
+    }
+
+    public open func fetchTradingFees(params: Dict): Future<Dict> {
+        return spawn {
+            throw NotSupported("${this.id} fetchTradingFees() is not supported yet")
+        }
+    }
+
+    public open func fetchPositionsHistory(symbols: ?ArrayList<String>, since: ?Int64, limit: ?Int64, params: Dict): Future<ArrayList<Dict>> {
+        return spawn {
+            throw NotSupported("${this.id} fetchPositionsHistory() is not supported yet")
+        }
+    }
+
+    public open func fetchPositionsADLRank(symbols: ?ArrayList<String>, params: Dict): Future<ArrayList<Dict>> {
+        return spawn {
+            throw NotSupported("${this.id} fetchPositionsADLRank() is not supported yet")
+        }
+    }
+
+    public open func fetchOpenInterests(symbols: ?ArrayList<String>, params: Dict): Future<Dict> {
+        return spawn {
+            throw NotSupported("${this.id} fetchOpenInterests() is not supported yet")
+        }
+    }
+
+    public open func fetchTicker(symbol: String, params: Dict): Future<Dict> {
+        return spawn {
+            if (!this.hasMethodEnabled("fetchTickers")) {
+                throw NotSupported("${this.id} fetchTicker() is not supported yet")
+            }
+            this.loadMarkets(false, Dict()).get()
+            let market = this.market(Some(symbol))
+            let symbolResolved: String = this.safeString(market, "symbol", symbol)
+            let tickers = this.fetchTickers(ArrayList<String>([symbolResolved]), params).get()
+            let ticker = this.safeDict(tickers, symbolResolved, None)
+            if (ticker.isNone()) {
+                throw NullResponse("${this.id} fetchTickers() could not find a ticker for ${symbolResolved}")
+            }
+            ticker.getOrThrow()
+        }
+    }
+
+    public open func fetchFundingRate(symbol: String, params: Dict): Future<Dict> {
+        return spawn {
+            if (!this.hasMethodEnabled("fetchFundingRates")) {
+                throw NotSupported("${this.id} fetchFundingRate() is not supported yet")
+            }
+            this.loadMarkets(false, Dict()).get()
+            let market = this.market(Some(symbol))
+            let symbolResolved: String = this.safeString(market, "symbol", symbol)
+            if (!Truthy(market.jsGet("contract"))) {
+                throw BadSymbol("${this.id} fetchFundingRate() supports contract markets only")
+            }
+            let rates = this.fetchFundingRates(ArrayList<String>([symbolResolved]), params).get()
+            let rate = this.safeDict(rates, symbolResolved, None)
+            if (rate.isNone()) {
+                throw NullResponse("${this.id} fetchFundingRate() returned no data for ${symbolResolved}")
+            }
+            rate.getOrThrow()
+        }
+    }
+
+    public open func fetchFundingInterval(symbol: String, params: Dict): Future<Dict> {
+        return spawn {
+            if (!this.hasMethodEnabled("fetchFundingIntervals")) {
+                throw NotSupported("${this.id} fetchFundingInterval() is not supported yet")
+            }
+            this.loadMarkets(false, Dict()).get()
+            let market = this.market(Some(symbol))
+            let symbolResolved: String = this.safeString(market, "symbol", symbol)
+            if (!Truthy(market.jsGet("contract"))) {
+                throw BadSymbol("${this.id} fetchFundingInterval() supports contract markets only")
+            }
+            let rates = this.fetchFundingIntervals(ArrayList<String>([symbolResolved]), params).get()
+            let rate = this.safeDict(rates, symbolResolved, None)
+            if (rate.isNone()) {
+                throw NullResponse("${this.id} fetchFundingInterval() returned no data for ${symbolResolved}")
+            }
+            rate.getOrThrow()
+        }
+    }
+
+    public open func fetchMarkOHLCV(symbol: String, timeframe: String, since: ?Int64, limit: ?Int64, params: Dict): Future<ArrayList<(?Float64, ?Float64, ?Float64, ?Float64, ?Float64, ?Float64)>> {
+        return spawn {
+            if (!this.hasMethodEnabled("fetchMarkOHLCV")) {
+                throw NotSupported("${this.id} fetchMarkOHLCV() is not supported yet")
+            }
+            let request = Dict([("price", "mark")])
+            this.fetchOHLCV(symbol, timeframe, since, limit, this.`extend`(request, params)).get()
+        }
+    }
+
+    public open func fetchIndexOHLCV(symbol: String, timeframe: String, since: ?Int64, limit: ?Int64, params: Dict): Future<ArrayList<(?Float64, ?Float64, ?Float64, ?Float64, ?Float64, ?Float64)>> {
+        return spawn {
+            if (!this.hasMethodEnabled("fetchIndexOHLCV")) {
+                throw NotSupported("${this.id} fetchIndexOHLCV() is not supported yet")
+            }
+            let request = Dict([("price", "index")])
+            this.fetchOHLCV(symbol, timeframe, since, limit, this.`extend`(request, params)).get()
+        }
+    }
+
+    public open func fetchPremiumIndexOHLCV(symbol: String, timeframe: String, since: ?Int64, limit: ?Int64, params: Dict): Future<ArrayList<(?Float64, ?Float64, ?Float64, ?Float64, ?Float64, ?Float64)>> {
+        return spawn {
+            if (!this.hasMethodEnabled("fetchPremiumIndexOHLCV")) {
+                throw NotSupported("${this.id} fetchPremiumIndexOHLCV() is not supported yet")
+            }
+            let request = Dict([("price", "premiumIndex")])
+            this.fetchOHLCV(symbol, timeframe, since, limit, this.`extend`(request, params)).get()
+        }
+    }
+
+    public open func fetchPositionADLRank(symbol: String, params: Dict): Future<Dict> {
+        return spawn {
+            if (!this.hasMethodEnabled("fetchPositionsADLRank")) {
+                throw NotSupported("${this.id} fetchPositionsADLRank() is not supported yet")
+            }
+            this.loadMarkets(false, Dict()).get()
+            let market = this.market(Some(symbol))
+            let symbolResolved: String = this.safeString(market, "symbol", symbol)
+            let ranks = this.fetchPositionsADLRank(ArrayList<String>([symbolResolved]), params).get()
+            if (ranks.size == 0) {
+                throw NullResponse("${this.id} fetchPositionsADLRank() could not find a rank for ${symbolResolved}")
+            }
+            ranks[0]
+        }
+    }
+
+    public open func fetchPositionHistory(symbol: String, since: ?Int64, limit: ?Int64, params: Dict): Future<ArrayList<Dict>> {
+        return spawn {
+            if (!this.hasMethodEnabled("fetchPositionsHistory")) {
+                throw NotSupported("${this.id} fetchPositionHistory() is not supported yet")
+            }
+            this.fetchPositionsHistory(ArrayList<String>([symbol]), since, limit, params).get()
+        }
+    }
+
+    public open func fetchMarginMode(symbol: String, params: Dict): Future<Dict> {
+        return spawn {
+            if (!this.hasMethodEnabled("fetchMarginModes")) {
+                throw NotSupported("${this.id} fetchMarginMode() is not supported yet")
+            }
+            let marginModes = this.fetchMarginModes(ArrayList<String>([symbol]), params).get()
+            this.safeDict(marginModes, symbol, Dict())
+        }
+    }
+
+    public open func fetchLeverage(symbol: String, params: Dict): Future<Dict> {
+        return spawn {
+            if (!this.hasMethodEnabled("fetchLeverages")) {
+                throw NotSupported("${this.id} fetchLeverage() is not supported yet")
+            }
+            let leverages = this.fetchLeverages(ArrayList<String>([symbol]), params).get()
+            this.safeDict(leverages, symbol, Dict())
+        }
+    }
+
+    public open func fetchMarketLeverageTiers(symbol: String, params: Dict): Future<ArrayList<Dict>> {
+        return spawn {
+            if (!this.hasMethodEnabled("fetchLeverageTiers")) {
+                throw NotSupported("${this.id} fetchMarketLeverageTiers() is not supported yet")
+            }
+            let market = this.market(Some(symbol))
+            if (!Truthy(market.jsGet("contract"))) {
+                throw BadSymbol("${this.id} fetchMarketLeverageTiers() supports contract markets only")
+            }
+            let tiers = this.fetchLeverageTiers(ArrayList<String>([symbol]), Dict()).get()
+            let marketTiers = this.safeList(tiers, symbol, ArrayList<Any>())
+            let result = ArrayList<Dict>()
+            for (item in marketTiers) {
+                if (let Some(row) <- (item as Dict)) {
+                    result.add(row)
+                }
+            }
+            result
+        }
+    }
+
+    public open func fetchOpenInterest(symbol: String, params: Dict): Future<Dict> {
+        return spawn {
+            if (!this.hasMethodEnabled("fetchOpenInterests")) {
+                throw NotSupported("${this.id} fetchOpenInterest() is not supported yet")
+            }
+            let openInterests = this.fetchOpenInterests(ArrayList<String>([symbol]), params).get()
+            this.safeDict(openInterests, symbol, Dict())
+        }
+    }
+
+    public open func fetchTradingFee(symbol: String, params: Dict): Future<Dict> {
+        return spawn {
+            if (!this.hasMethodEnabled("fetchTradingFees")) {
+                throw NotSupported("${this.id} fetchTradingFee() is not supported yet")
+            }
+            let fees = this.fetchTradingFees(params).get()
+            this.safeDict(fees, symbol, Dict())
+        }
+    }
+
+    public open func createMarketBuyOrderWithCost(symbol: String, cost: Float64, params: Dict): Future<Dict> {
+        return spawn {
+            if (!this.safeBool(this.options, "createMarketBuyOrderRequiresPrice", false) && !this.hasMethodEnabled("createMarketBuyOrderWithCost")) {
+                throw NotSupported("${this.id} createMarketBuyOrderWithCost() is not supported yet")
+            }
+            this.createOrder(symbol, "market", "buy", cost, Some(1.0), params).get()
+        }
+    }
+
+    public open func createTriggerOrder(symbol: String, `type`: String, side: String, amount: Float64, price: ?Float64, triggerPrice: ?Float64, params: Dict): Future<Dict> {
+        return spawn {
+            if (triggerPrice.isNone()) {
+                throw ArgumentsRequired("${this.id} createTriggerOrder() requires a triggerPrice argument")
+            }
+            let paramsExtended = this.`extend`(params, Dict([("triggerPrice", triggerPrice.getOrThrow())]))
+            if (!this.hasMethodEnabled("createTriggerOrder")) {
+                throw NotSupported("${this.id} createTriggerOrder() is not supported yet")
+            }
+            this.createOrder(symbol, `type`, side, amount, price, paramsExtended).get()
+        }
+    }
+
+    public open func createStopLossOrder(symbol: String, `type`: String, side: String, amount: Float64, price: ?Float64, stopLossPrice: ?Float64, params: Dict): Future<Dict> {
+        return spawn {
+            if (stopLossPrice.isNone()) {
+                throw ArgumentsRequired("${this.id} createStopLossOrder() requires a stopLossPrice argument")
+            }
+            let paramsExtended = this.`extend`(params, Dict([("stopLossPrice", stopLossPrice.getOrThrow())]))
+            if (!this.hasMethodEnabled("createStopLossOrder")) {
+                throw NotSupported("${this.id} createStopLossOrder() is not supported yet")
+            }
+            this.createOrder(symbol, `type`, side, amount, price, paramsExtended).get()
+        }
+    }
+
+    public open func createTakeProfitOrder(symbol: String, `type`: String, side: String, amount: Float64, price: ?Float64, takeProfitPrice: ?Float64, params: Dict): Future<Dict> {
+        return spawn {
+            if (takeProfitPrice.isNone()) {
+                throw ArgumentsRequired("${this.id} createTakeProfitOrder() requires a takeProfitPrice argument")
+            }
+            let paramsExtended = this.`extend`(params, Dict([("takeProfitPrice", takeProfitPrice.getOrThrow())]))
+            if (!this.hasMethodEnabled("createTakeProfitOrder")) {
+                throw NotSupported("${this.id} createTakeProfitOrder() is not supported yet")
+            }
+            this.createOrder(symbol, `type`, side, amount, price, paramsExtended).get()
+        }
+    }
+
+    public open func createTrailingAmountOrder(symbol: String, `type`: String, side: String, amount: Float64, price: ?Float64, trailingAmount: ?Float64, trailingTriggerPrice: ?Float64, params: Dict): Future<Dict> {
+        return spawn {
+            if (trailingAmount.isNone()) {
+                throw ArgumentsRequired("${this.id} createTrailingAmountOrder() requires a trailingAmount argument")
+            }
+            let query = Dict(params)
+            query.add("trailingAmount", trailingAmount.getOrThrow())
+            if (let Some(ttp) <- trailingTriggerPrice) {
+                query.add("trailingTriggerPrice", ttp)
+            }
+            if (!this.hasMethodEnabled("createTrailingAmountOrder")) {
+                throw NotSupported("${this.id} createTrailingAmountOrder() is not supported yet")
+            }
+            this.createOrder(symbol, `type`, side, amount, price, query).get()
+        }
+    }
+
+    public open func createTrailingPercentOrder(symbol: String, `type`: String, side: String, amount: Float64, price: ?Float64, trailingPercent: ?Float64, trailingTriggerPrice: ?Float64, params: Dict): Future<Dict> {
+        return spawn {
+            if (trailingPercent.isNone()) {
+                throw ArgumentsRequired("${this.id} createTrailingPercentOrder() requires a trailingPercent argument")
+            }
+            let query = Dict(params)
+            query.add("trailingPercent", trailingPercent.getOrThrow())
+            if (let Some(ttp) <- trailingTriggerPrice) {
+                query.add("trailingTriggerPrice", ttp)
+            }
+            if (!this.hasMethodEnabled("createTrailingPercentOrder")) {
+                throw NotSupported("${this.id} createTrailingPercentOrder() is not supported yet")
+            }
+            this.createOrder(symbol, `type`, side, amount, price, query).get()
+        }
+    }
+
+    public open func createReduceOnlyOrder(symbol: String, `type`: String, side: String, amount: Float64, price: ?Float64, params: Dict): Future<Dict> {
+        return spawn {
+            if (!this.hasMethodEnabled("createReduceOnlyOrder")) {
+                throw NotSupported("${this.id} createReduceOnlyOrder() is not supported yet")
+            }
+            let query = this.`extend`(params, Dict([("reduceOnly", true)]))
+            this.createOrder(symbol, `type`, side, amount, price, query).get()
+        }
+    }
+
+    public open func setTakeProfitAndStopLossParams(symbol: String, `type`: String, side: String, amount: Float64, price: ?Float64, takeProfit: ?Float64, stopLoss: ?Float64, params: Dict): Dict {
+        if (takeProfit.isNone() && stopLoss.isNone()) {
+            throw ArgumentsRequired("${this.id} createOrderWithTakeProfitAndStopLoss() requires either a takeProfit or stopLoss argument")
+        }
+        let takeProfitType = this.safeString(params, "takeProfitType", None)
+        let takeProfitPriceType = this.safeString(params, "takeProfitPriceType", None)
+        let takeProfitLimitPrice = this.safeString(params, "takeProfitLimitPrice", None)
+        let takeProfitAmount = this.safeString(params, "takeProfitAmount", None)
+        let stopLossType = this.safeString(params, "stopLossType", None)
+        let stopLossPriceType = this.safeString(params, "stopLossPriceType", None)
+        let stopLossLimitPrice = this.safeString(params, "stopLossLimitPrice", None)
+        let stopLossAmount = this.safeString(params, "stopLossAmount", None)
+        let paramsCopy = Dict(params)
+        if (let Some(tp) <- takeProfit) {
+            let request = Dict([("triggerPrice", tp)])
+            if (let Some(v) <- takeProfitType) { request.add("type", v) }
+            if (let Some(v) <- takeProfitPriceType) { request.add("priceType", v) }
+            if (let Some(v) <- takeProfitLimitPrice) { request.add("price", this.parseToNumeric(v)) }
+            if (let Some(v) <- takeProfitAmount) { request.add("amount", this.parseToNumeric(v)) }
+            paramsCopy.add("takeProfit", request)
+        }
+        if (let Some(sl) <- stopLoss) {
+            let request = Dict([("triggerPrice", sl)])
+            if (let Some(v) <- stopLossType) { request.add("type", v) }
+            if (let Some(v) <- stopLossPriceType) { request.add("priceType", v) }
+            if (let Some(v) <- stopLossLimitPrice) { request.add("price", this.parseToNumeric(v)) }
+            if (let Some(v) <- stopLossAmount) { request.add("amount", this.parseToNumeric(v)) }
+            paramsCopy.add("stopLoss", request)
+        }
+        let keys = ArrayList<String>()
+        keys.add("takeProfitType")
+        keys.add("takeProfitPriceType")
+        keys.add("takeProfitLimitPrice")
+        keys.add("takeProfitAmount")
+        keys.add("stopLossType")
+        keys.add("stopLossPriceType")
+        keys.add("stopLossLimitPrice")
+        keys.add("stopLossAmount")
+        this.omit(paramsCopy, keys)
+    }
+
+    public open func createOrderWithTakeProfitAndStopLoss(symbol: String, `type`: String, side: String, amount: Float64, price: ?Float64, takeProfit: ?Float64, stopLoss: ?Float64, params: Dict): Future<Dict> {
+        return spawn {
+            let paramsValue = this.setTakeProfitAndStopLossParams(symbol, `type`, side, amount, price, takeProfit, stopLoss, params)
+            if (!this.hasMethodEnabled("createOrderWithTakeProfitAndStopLoss")) {
+                throw NotSupported("${this.id} createOrderWithTakeProfitAndStopLoss() is not supported yet")
+            }
+            this.createOrder(symbol, `type`, side, amount, price, paramsValue).get()
+        }
+    }
+
+    public open func cancelOrderWithClientOrderId(clientOrderId: String, symbol: ?String, params: Dict): Future<Dict> {
+        return spawn {
+            let extendedParams = this.`extend`(params, Dict([("clientOrderId", clientOrderId)]))
+            this.cancelOrder("", symbol, extendedParams).get()
+        }
+    }
+
+    public open func editOrderWithClientOrderId(clientOrderId: String, symbol: String, `type`: String, side: String, amount: ?Float64, price: ?Float64, params: Dict): Future<Dict> {
+        return spawn {
+            let extendedParams = this.`extend`(params, Dict([("clientOrderId", clientOrderId)]))
+            this.editOrder("", symbol, `type`, side, amount, price, extendedParams).get()
+        }
+    }
+
+    public open func fetchOrderWithClientOrderId(clientOrderId: String, symbol: ?String, params: Dict): Future<Dict> {
+        return spawn {
+            let extendedParams = this.`extend`(params, Dict([("clientOrderId", clientOrderId)]))
+            this.fetchOrder("", symbol, extendedParams).get()
         }
     }
 
@@ -4596,6 +5239,12 @@ public open class Exchange {
         let url = urlOpt.getOrThrow()
         let signedHeaders = this.safeDict(signed, "headers", Dict())
         let bodyText = this.safeString(signed, "body", None)
+        if (this.enableFetchMock) {
+            this.fetchMockCount += 1
+            if (this.stopAfterFirstRequest && this.fetchMockCount > 1) {
+                throw InvalidProxySettings("${this.id} request fixture stops after the first request")
+            }
+        }
         this.last_request_headers = signedHeaders
         this.last_request_body = bodyText
         this.last_request_url = url

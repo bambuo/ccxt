@@ -311,6 +311,24 @@ public func AnyToStr(x: Any): String {
         if (v) { return "true" }
         return "false"
     }
+    // Boxed concrete Option<T> values (common when a typed list of nullable scalars reaches
+    // AnyToStr through jsJoin): unwrap Some, render None as undefined.
+    if (let Some(opt) <- (x as Option<String>)) {
+        if (let Some(v) <- opt) { return v }
+        return "undefined"
+    }
+    if (let Some(opt) <- (x as Option<Int64>)) {
+        if (let Some(v) <- opt) { return v.toString() }
+        return "undefined"
+    }
+    if (let Some(opt) <- (x as Option<Float64>)) {
+        if (let Some(v) <- opt) { return FloatStr(v) }
+        return "undefined"
+    }
+    if (let Some(opt) <- (x as Option<Bool>)) {
+        if (let Some(v) <- opt) { return if (v) { "true" } else { "false" } }
+        return "undefined"
+    }
     if (x is Option<Any>) { return "undefined" }
     if (x is Dict) { return "[object Object]" }
     "undefined"
@@ -546,6 +564,26 @@ public func OptToAny<T>(x: ?T): Any {
     NULL
 }
 
+/** `OptToAny` for a nullable typed list: normalise the list to ArrayList<Any> on entry. */
+public func OptListToAny<T>(x: ?ArrayList<T>): Any {
+    if (let Some(v) <- x) {
+        return AnyList(v)
+    }
+    NULL
+}
+
+/** TS `undefined` sentinel in a Float64 slot (safeNumber2/parseNumber missing) -> JSON null/Any. */
+public func FloatToAny(x: Float64): Any {
+    if (x.isNaN()) { return NULL }
+    x
+}
+
+/** TS `undefined` sentinel in a Float64 slot -> nullable Cangjie Option (NaN means missing). */
+public func FloatToOpt(x: Float64): ?Float64 {
+    if (x.isNaN()) { return None }
+    Some(x)
+}
+
 /** Float-domain `%` (JS remainder semantics: sign of the dividend). */
 public func JsMod(a: Float64, b: Float64): Float64 {
     if (b == 0.0 || a.isNaN() || b.isNaN() || a.isInf() || b.isInf()) {
@@ -752,6 +790,24 @@ public func Parse8601(s: String): ?Int64 {
         if (end > dot + 1) {
             fraction = ParseFloat("0" + text[dot..end])
             text = text[0..dot] + text[end..text.size]
+        }
+    }
+    // Normalize a compact numeric zone at the tail ("+0000"/"-0500") to RFC3339 "+00:00".
+    if (text.size >= 5) {
+        let bytes = text.toArray()
+        let sign = bytes[bytes.size - 5]
+        if (sign == b'+' || sign == b'-') {
+            var allDigits = true
+            for (i in bytes.size - 4..bytes.size) {
+                if (bytes[i] < b'0' || bytes[i] > b'9') {
+                    allDigits = false
+                    break
+                }
+            }
+            if (allDigits) {
+                let tail = text[text.size - 5..text.size]
+                text = text[0..text.size - 5] + tail[0..3] + ":" + tail[3..5]
+            }
         }
     }
     if (text.toArray()[text.size - 1] != b'Z' && text.jsIndexOf("+") < 0) {

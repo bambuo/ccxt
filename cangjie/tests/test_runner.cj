@@ -35,10 +35,10 @@ func TestArgStr(args: ArrayList<Any>, index: Int64, defaultValue: String): Strin
     throw ExchangeError("expected string fixture arg at index ${index.toString()}, got ${TypeOf(value)}")
 }
 
-func TestArgOptStr(args: ArrayList<Any>, index: Int64): ?String {
-    if (index >= args.size) { return None }
+func TestArgOptStr(args: ArrayList<Any>, index: Int64, defaultValue: ?String): ?String {
+    if (index >= args.size) { return defaultValue }
     let value = args[index]
-    if (IsNull(value)) { return None }
+    if (IsNull(value)) { return defaultValue }
     if (let Some(s) <- (value as String)) { return Some(s) }
     throw ExchangeError("expected string/null fixture arg at index ${index.toString()}, got ${TypeOf(value)}")
 }
@@ -54,10 +54,10 @@ func TestArgFloat(args: ArrayList<Any>, index: Int64, defaultValue: Float64): Fl
     n
 }
 
-func TestArgOptFloat(args: ArrayList<Any>, index: Int64): ?Float64 {
-    if (index >= args.size) { return None }
+func TestArgOptFloat(args: ArrayList<Any>, index: Int64, defaultValue: ?Float64): ?Float64 {
+    if (index >= args.size) { return defaultValue }
     let value = args[index]
-    if (IsNull(value)) { return None }
+    if (IsNull(value)) { return defaultValue }
     Some(TestArgFloat(args, index, 0.0))
 }
 
@@ -72,10 +72,10 @@ func TestArgInt(args: ArrayList<Any>, index: Int64, defaultValue: Int64): Int64 
     ToInt(n)
 }
 
-func TestArgOptInt(args: ArrayList<Any>, index: Int64): ?Int64 {
-    if (index >= args.size) { return None }
+func TestArgOptInt(args: ArrayList<Any>, index: Int64, defaultValue: ?Int64): ?Int64 {
+    if (index >= args.size) { return defaultValue }
     let value = args[index]
-    if (IsNull(value)) { return None }
+    if (IsNull(value)) { return defaultValue }
     Some(TestArgInt(args, index, 0))
 }
 
@@ -127,10 +127,10 @@ func TestArgStrList(args: ArrayList<Any>, index: Int64): ArrayList<String> {
     result
 }
 
-func TestArgOptStrList(args: ArrayList<Any>, index: Int64): ?ArrayList<String> {
-    if (index >= args.size) { return None }
+func TestArgOptStrList(args: ArrayList<Any>, index: Int64, defaultValue: ?ArrayList<String>): ?ArrayList<String> {
+    if (index >= args.size) { return defaultValue }
     let value = args[index]
-    if (IsNull(value)) { return None }
+    if (IsNull(value)) { return defaultValue }
     Some(TestArgStrList(args, index))
 }
 
@@ -336,7 +336,8 @@ func TestAssertNewAndStoredOutput(exchange: Exchange, skipKeys: ArrayList<String
                 if (skipKeys.contains(key)) { continue }
                 let newValue = newDict.jsGet(key)
                 let storedValue = storedDict.jsGet(key)
-                TestAssertNewAndStoredOutput(exchange, skipKeys, newValue, storedValue, strictTypeCheck, assertingKey)
+                let childKey: ?String = if (let Some(parent) <- assertingKey) { Some("${parent}.${key}") } else { Some(key) }
+                TestAssertNewAndStoredOutput(exchange, skipKeys, newValue, storedValue, strictTypeCheck, childKey)
             }
             return
         }
@@ -502,20 +503,28 @@ func TestRunRequestEntry(harness: TestHarness, method: String, data: Dict, outpu
     exchange.last_request_body = None
     exchange.last_request_headers = None
     exchange.enableFetchMock = true
+    exchange.stopAfterFirstRequest = true
+    exchange.fetchMockCount = 0
     exchange.fetchMockByUrl = None
     exchange.fetchMockResponse = NULL
+    var errorText: ?String = None
     try {
         harness.invoke(method, inputArgs)
-    } catch (_: Exception) {
+    } catch (e: Exception) {
         // best-effort: the fixture asserts the recorded request after the call
+        errorText = Some(e.toString())
     } finally {
         exchange.enableFetchMock = false
+        exchange.stopAfterFirstRequest = false
+        exchange.fetchMockCount = 0
         exchange.fetchMockByUrl = None
         exchange.fetchMockResponse = NULL
     }
     if (exchange.last_request_url.isSome()) {
         requestUrl = exchange.last_request_url
         output = exchange.last_request_body
+    } else if (let Some(err) <- errorText) {
+        throw ExchangeError("request not captured: ${err}")
     }
     let callOutput = SafeValue(data, "output")
     let callOutputStr = exchange.safeString(data, "output", None)

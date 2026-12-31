@@ -410,7 +410,7 @@ test('Cangjie fills external callee defaults from the printer table and refuses 
     const withTable = lines(new CangjiePrinter(paramDefaults).printModule(mod));
     // Explicit `undefined` for a defaulted parameter means "use the default", exactly as omitting it.
     assert.ok(withTable.includes('        h.fetchOHLCV("BTC/USD", "1m", 12345.0, None, Dict()).get()'), withTable.join('\n'));
-    assert.ok(withTable.includes('        return h.parsePeriod("1m")'));
+    assert.ok(withTable.includes('        return FloatToAny(h.parsePeriod("1m"))'));
     // Without the table the printer cannot know `'1m'`: it must stop rather than invent a value.
     assert.throws(() => new CangjiePrinter().printModule(mod), /missing default value for Helper\.fetchOHLCV\[1\] \(timeframe\)/);
 });
@@ -756,8 +756,8 @@ test('Cangjie prints an array literal typed as a tuple as a tuple, in every posi
         }`);
     const out = lines(code);
     const expected = [
-        'let local: (?Float64, ?Float64, Float64) = (a, b, 1.0)',
-        'return (a, b, 1.0)',
+        'let local: (?Float64, ?Float64, Float64) = (FloatToOpt(a), FloatToOpt(b), 1.0)',
+        'return (FloatToOpt(a), FloatToOpt(b), 1.0)',
         // The outer literal is an array whose elements are tuples.
         'return this.takes(ArrayList<(String, Float64)>([t]))',
     ];

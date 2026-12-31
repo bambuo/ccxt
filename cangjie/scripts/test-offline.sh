@@ -27,7 +27,7 @@ esac
 if [ "$#" -gt 0 ]; then
     IDS=("$@")
 else
-    read -r -a IDS <<< "${CANGJIE_OFFLINE_EXCHANGES:-bitstamp coinbase kraken}"
+    read -r -a IDS <<< "${CANGJIE_OFFLINE_EXCHANGES:-bitstamp coinbase kraken bitvavo bithumb bitso okx extended delta hollaex}"
 fi
 
 FAILED=0

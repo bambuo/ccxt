@@ -222,6 +222,8 @@ export const CANGJIE_RUNTIME = {
     // numeric coercions
     num: 'Num', // JS Number(x)
     toInt: 'ToInt', // JS ToInteger (truncating)
+    floatToAny: 'FloatToAny', // NaN sentinel -> NULL when entering the Any/JSON world
+    floatToOpt: 'FloatToOpt', // NaN sentinel -> None when entering a ?Float64 slot
     // JS equality on Any operands (strict: same shape, Int64/Float64 compare numerically)
     eq: 'Eq',
     neq: 'Neq',
@@ -238,6 +240,7 @@ export const CANGJIE_RUNTIME = {
     awaitAny: 'Await', // resolves a Future hidden behind Any, passes anything else through
     awaitAll: 'AwaitAll', // `await Promise.all (xs)`: resolves each Future of a list
     optToAny: 'OptToAny', // `x ?? null` under `is`: an Option widened to Any with no expectation to type the null side
+    optListToAny: 'OptListToAny', // Option<ArrayList<T>> widened to Any, normalised to ArrayList<Any>
     dynCall: 'DynCall', // method call on an Any-typed receiver (runtime dispatch to the boxed class)
     dynInvoke: 'DynInvoke', // calling a function value boxed in Any (method.call dispatch tables)
     // builtins without a direct Cangjie equivalent
