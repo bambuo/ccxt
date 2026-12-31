@@ -56,6 +56,12 @@ public class FutureInterface {
         }
     }
 
+    public func isFailed(): Bool {
+        synchronized(this.mutex) {
+            this.failed
+        }
+    }
+
     /** Blocks until settled; rethrows a rejection as an Exception. */
     public func waitResult(): Any {
         while (true) {
@@ -122,7 +128,7 @@ public func DynCall(receiver: Any, method: String, args: ArrayList<Any>): Any {
             return NULL
         }
         if (method == "getLimit") {
-            return c.getLimit(DynOptStr(DynArg(args, 0)), DynOptInt(DynArg(args, 1)))
+            return OptToAny(c.getLimit(DynOptStr(DynArg(args, 0)), DynOptInt(DynArg(args, 1))))
         }
         if (method == "items") { return c.items() }
     }
@@ -136,7 +142,7 @@ public func DynCall(receiver: Any, method: String, args: ArrayList<Any>): Any {
             return NULL
         }
         if (method == "getLimit") {
-            return t.getLimit(DynOptStr(DynArg(args, 0)), DynOptInt(DynArg(args, 1)))
+            return OptToAny(t.getLimit(DynOptStr(DynArg(args, 0)), DynOptInt(DynArg(args, 1))))
         }
         if (method == "items") { return t.items() }
     }
@@ -252,6 +258,16 @@ public func DynInvoke(fn: Any, args: ArrayList<Any>): Any {
             if (let Some(c) <- (a0 as Client)) {
                 if (let Some(d1) <- (a1 as Dict)) {
                     if (let Some(b2) <- (a2 as Bool)) { f(c, d1, b2); return NULL }
+                }
+            }
+        }
+        if (let Some(f) <- (fn as (Client, Dict, ?Dict) -> Any)) {
+            if (let Some(c) <- (a0 as Client)) {
+                if (let Some(d1) <- (a1 as Dict)) {
+                    var d2: ?Dict = None
+                    if (let Some(dd) <- (a2 as Dict)) { d2 = Some(dd) }
+                    f(c, d1, d2)
+                    return NULL
                 }
             }
         }

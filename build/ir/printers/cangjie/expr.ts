@@ -106,7 +106,14 @@ function fromAny(code: string, target: string): string {
         return `${RT.asArr}(${code}).map({ __e => ${fromAny('__e', elem)} })`;
     }
     // `as` binds to the else block of an `if` expression, so group the operand first.
-    if (isOptionCj(target)) return `((${code}) as ${target.slice(1)})`;
+    // Numeric option slots accept either Int64 or Float64 runtime values (JS has one number
+    // type), so bridge numerically instead of a same-type cast that rejects Int64->Float64.
+    if (isOptionCj(target)) {
+        const inner = target.slice(1);
+        if (inner === 'Float64') return `${RT.anyToOptFloat}(${code})`;
+        if (inner === 'Int64') return `${RT.anyToOptInt}(${code})`;
+        return `((${code}) as ${inner})`;
+    }
     return `(((${code}) as ${target}).getOrThrow())`;
 }
 
@@ -136,12 +143,23 @@ export function coerce(ctx: CangjiePrintContext, r: ExprResult, targetCj: string
     if (r.isNullLiteral) return nullValueFor(targetCj);
     const from = r.cjType;
     const pass = (x: ExprResult): string => (asBase ? base(x.code, x) : x.code);
+    // A container expression rebuilt element-wise must be evaluated once: the per-slot reads
+    // repeat its code, and duplicating an await/call would run it once per slot.
+    const singleUse = (code: string): string => {
+        if (!ctx.canLiftStatements || /^[`A-Za-z_][`A-Za-z0-9_]*$/.test(code)) return code;
+        const temp = ctx.freshTemp('__t');
+        ctx.emitPrelude(`let ${temp} = ${code}`);
+        return temp;
+    };
     if (from === targetCj) return pass(r);
     // Cangjie generics are invariant: a list whose element type changes is rebuilt element-wise.
     if (isListCj(from) && isListCj(targetCj)) {
         const fromElem = listElemCj(from)!;
         const toElem = listElemCj(targetCj)!;
         if (toElem === ANY) return anyListOf(base(r.code, r), from);
+        // Dynamic lists flowing into a typed `Dict[]` slot may hold arrays (order-book rows):
+        // AsDictArr wraps list rows as ListParams instead of throwing on AsDict(row).
+        if (fromElem === ANY && toElem === RT.dictType) return `${RT.asDictArr}(${singleUse(base(r.code, r))})`;
         const item: ExprResult = { code: '__x', cjType: fromElem, atomic: true };
         // Into an Option element the lambda must answer an Option: an implicit widening does not count.
         const mapped = fromElem === ANY || !isOptionCj(toElem)
@@ -177,13 +195,24 @@ export function coerce(ctx: CangjiePrintContext, r: ExprResult, targetCj: string
     // tuple element-wise.
     const tupleTarget = tupleElementsCj(targetCj);
     if (tupleTarget !== undefined && (isListCj(from) || from === ANY)) {
-        const wrapped = from === ANY ? `${RT.asArr}(${base(r.code, r)})` : base(r.code, r);
+        const single = singleUse(base(r.code, r));
+        const wrapped = from === ANY ? `${RT.asArr}(${single})` : single;
         const elemFrom = from === ANY ? ANY : (listElemCj(from) ?? ANY);
         const access = (i: number): string => (elemFrom === ANY ? `${wrapped}.jsGet(${i})` : `${wrapped}[${i}]`);
         const items = tupleTarget.map((t, i) => coerce(ctx, { code: access(i), cjType: elemFrom, atomic: true }, t));
         return `(${items.join(', ')})`;
     }
-    if (from === ANY) return fromAny(r.code, targetCj);
+    if (from === ANY) {
+        // A list slot whose element is a tuple (OHLCV rows returned as dynamic arrays): rebuild
+        // each row through the tuple coercion instead of a same-type cast that rejects lists.
+        const anyListElem = listElemCj(targetCj);
+        const anyTuple = anyListElem !== undefined ? tupleElementsCj(anyListElem) : undefined;
+        if (anyListElem !== undefined && anyTuple !== undefined) {
+            const items = anyTuple.map((t, i) => coerce(ctx, { code: `${RT.asArr}(__e).jsGet(${i})`, cjType: ANY, atomic: true }, t));
+            return `${RT.asArr}(${singleUse(base(r.code, r))}).map({ __e => (${items.join(', ')}) })`;
+        }
+        return fromAny(r.code, targetCj);
+    }
     // Unwrap an Option before the container bridges below: `?List<X>` reaching a `List<X>` slot is
     // an IR-nullable whose value is known present (otherwise the AsArr/AsDict bridge would erase
     // the element type of an already-typed list).
@@ -203,7 +232,7 @@ export function coerce(ctx: CangjiePrintContext, r: ExprResult, targetCj: string
     const tupleFrom = tupleElementsCj(from);
     if (tupleFrom !== undefined && isListCj(targetCj)) {
         const elem = listElemCj(targetCj) ?? ANY;
-        const wrapped = base(r.code, r);
+        const wrapped = singleUse(base(r.code, r));
         const items = tupleFrom.map((t, i) => coerce(ctx, { code: `${wrapped}[${i}]`, cjType: t, atomic: true }, elem));
         return `ArrayList<${elem}>([${items.join(', ')}])`;
     }
@@ -360,6 +389,14 @@ export function tupleElementsCj(cj: string): string[] | undefined {
 /** The receiver of an array operation: its Cangjie source plus element type. */
 export function listTarget(ctx: CangjiePrintContext, e: { target: IRExpr }): { src: string; listCj: string; elemCj: string } {
     const listCj = listCjOf(e.target.type);
+    // Mutating array ops (push/pop/shift/reverse/set) must target the variable's storage, not
+    // the element-wise mapped copy coerce builds when the read type differs from the binding.
+    if (e.target.kind === 'varRef') {
+        const binding = ctx.lookupVar(e.target.name);
+        if (binding !== undefined && isListCj(binding.declCj)) {
+            return { src: binding.cjName, listCj: binding.declCj, elemCj: listElemCj(binding.declCj) ?? ANY };
+        }
+    }
     const src = coerce(ctx, printExpr(ctx, e.target), listCj, true);
     return { src, listCj, elemCj: listElemCj(listCj) ?? ANY };
 }
@@ -934,7 +971,7 @@ function calleeCjType(e: IRExpr, sig: IRResolvedSig | undefined): string {
 function pickBaseSigFor(ctx: CangjiePrintContext, method: string, args: readonly IRExpr[], sig: IRResolvedSig | undefined, viaSuper = false): CjBaseSig | undefined {
     // The printed class's own declaration wins — an override is not the base overload. `super.f()`
     // targets the base method even when the class redefines the name (possibly with another shape).
-    if (!viaSuper && ctx.mod.classes.some((c) => c.methods.some((m) => m.name === method))) return undefined;
+    if (!viaSuper && ctx.hasOwnOrParentMethod(method)) return undefined;
     const restIndex = sig === undefined ? -1 : sig.params.findIndex((p) => p.isRest);
     const argc = restIndex >= 0 ? restIndex + 1 : Math.max(args.length, sig?.params.length ?? 0);
     const argCjs: Array<string | undefined> = new Array(argc);
@@ -1389,6 +1426,24 @@ export function printExpr(ctx: CangjiePrintContext, e: IRExpr, hint?: IRType): E
 
     // Calls, construction, async, control, casts
     case 'methodCall': {
+        // `this.spawn(this.someMethod, args...)`: invoke the resolved target directly inside the
+        // spawned block instead of boxing a method reference into Any and dispatching by
+        // signature at runtime (method references have exact parameter types Cangjie cannot
+        // downcast from function values reliably).
+        if (e.receiver.kind === 'thisRef' && e.method === 'spawn' && e.args.length >= 2) {
+            const fnRef = e.args[0];
+            if (fnRef.kind === 'propGet' && fnRef.target.kind === 'thisRef' && fnRef.isMethodRef) {
+                const fnName = fnRef.prop;
+                const restArgs = e.args.slice(1);
+                const baseSig = ctx.baseSigOf(fnName, restArgs.length);
+                const callArgs = restArgs.map((a, i) => {
+                    const r = printExpr(ctx, a);
+                    const target = ctx.ownMethodParamCj(fnName, i) ?? baseSig?.paramCjs[i];
+                    return target === undefined ? coerce(ctx, r, ANY) : coerce(ctx, r, target);
+                });
+                return { code: `spawn {\n${ctx.ind(2)}this.${cjIdent(fnName)}(${callArgs.join(', ')})\n${ctx.ind(2)}NULL\n${ctx.ind(1)}}`, cjType: 'Future<Any>', atomic: true };
+            }
+        }
         let recv = 'this';
         if (e.receiver.kind !== 'thisRef') {
             const owner = printExpr(ctx, e.receiver);

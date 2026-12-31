@@ -224,6 +224,8 @@ export const CANGJIE_RUNTIME = {
     toInt: 'ToInt', // JS ToInteger (truncating)
     floatToAny: 'FloatToAny', // NaN sentinel -> NULL when entering the Any/JSON world
     floatToOpt: 'FloatToOpt', // NaN sentinel -> None when entering a ?Float64 slot
+    anyToOptFloat: 'AnyToOptFloat', // Any (Int64/Float64/String) -> ?Float64
+    anyToOptInt: 'AnyToOptInt', // Any (Int64/Float64/String) -> ?Int64
     // JS equality on Any operands (strict: same shape, Int64/Float64 compare numerically)
     eq: 'Eq',
     neq: 'Neq',
@@ -237,7 +239,7 @@ export const CANGJIE_RUNTIME = {
     typeOf: 'TypeOf',
     isArr: 'IsArr',
     isObj: 'IsObj', // JS `typeof x === 'object'`: Dict or ArrayList
-    awaitAny: 'Await', // resolves a Future hidden behind Any, passes anything else through
+    awaitAny: 'AwaitAny', // resolves a Future hidden behind Any, passes anything else through
     awaitAll: 'AwaitAll', // `await Promise.all (xs)`: resolves each Future of a list
     optToAny: 'OptToAny', // `x ?? null` under `is`: an Option widened to Any with no expectation to type the null side
     optListToAny: 'OptListToAny', // Option<ArrayList<T>> widened to Any, normalised to ArrayList<Any>

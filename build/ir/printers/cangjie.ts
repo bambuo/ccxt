@@ -33,7 +33,7 @@ export class CangjiePrinter implements IRPrinter {
     printModule(mod: IRModule, opts: IRPrintOptions = {}): string {
         const includeHeader = opts.includeHeader ?? true;
         const includeImports = opts.includeImports ?? includeHeader;
-        const ctx = new CangjiePrintContext(mod, opts.indentUnit ?? '    ', opts.className, this.paramDefaults, opts.superClassName, opts.baseMethodSigs ?? this.baseSigs);
+        const ctx = new CangjiePrintContext(mod, opts.indentUnit ?? '    ', opts.className, this.paramDefaults, opts.superClassName, opts.baseMethodSigs ?? this.baseSigs, opts.parentModule);
         return renderModule(ctx, includeHeader, includeImports);
     }
 }

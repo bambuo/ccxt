@@ -22,6 +22,15 @@ func wsOptInt(value: Any): ?Int64 {
 func wsLevelsOf(value: Any): ArrayList<Any> {
     if (let Some(list) <- (value as ArrayList<Any>)) { return list }
     if (let Some(like) <- (value as WsArrayLike)) { return like.items() }
+    if (let Some(list) <- (value as ArrayList<?Float64>)) {
+        let out = ArrayList<Any>()
+        for (v in list) { out.add(OptToAny(v)) }
+        return out
+    }
+    if (let Some(list) <- (value as ArrayList<Float64>)) { return AnyList(list) }
+    if (let Some(list) <- (value as ArrayList<Int64>)) { return AnyList(list) }
+    if (let Some(list) <- (value as ArrayList<String>)) { return AnyList(list) }
+    if (let Some(list) <- (value as ArrayList<Dict>)) { return AnyList(list) }
     ArrayList<Any>()
 }
 
@@ -104,7 +113,8 @@ public open class OrderBookSide <: WsArrayLike {
             }
         }
         for (delta in deltas) {
-            if (let Some(row) <- (delta as ArrayList<Any>)) {
+            let row = wsLevelsOf(delta)
+            if (row.size >= 2) {
                 this.storeArray(row)
             }
         }

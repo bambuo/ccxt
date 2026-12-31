@@ -17,6 +17,7 @@ package ccxt
 import std.collection.*
 import std.fs.*
 import std.env.*
+import std.time.*
 
 // ---------------------------------------------------------------------------
 // Dynamic fixture argument conversion (JSON values -> typed Cangjie method args)
@@ -139,6 +140,25 @@ func TestArgAnyList(args: ArrayList<Any>, index: Int64): ArrayList<Any> {
     let value = args[index]
     if (IsNull(value)) { return ArrayList<Any>() }
     AsArr(value)
+}
+
+func TestArgNestedStrList(args: ArrayList<Any>, index: Int64): ArrayList<ArrayList<String>> {
+    let result = ArrayList<ArrayList<String>>()
+    if (index >= args.size) { return result }
+    let value = args[index]
+    if (IsNull(value)) { return result }
+    for (row in AsArr(value)) {
+        let inner = ArrayList<String>()
+        for (item in AsArr(row)) {
+            if (let Some(s) <- (item as String)) {
+                inner.add(s)
+            } else {
+                throw ExchangeError("expected string in nested list fixture arg at index ${index.toString()}, got ${TypeOf(item)}")
+            }
+        }
+        result.add(inner)
+    }
+    result
 }
 
 /** Normalize typed generic return containers to the dynamic shape the assertions compare. */
@@ -561,6 +581,291 @@ func TestRunResponseEntry(harness: TestHarness, method: String, skipKeys: ArrayL
         exchange.fetchMockByUrl = None
         exchange.fetchMockResponse = NULL
     }
+}
+
+// ---------------------------------------------------------------------------
+// Static WebSocket frame fixtures (ts/src/test/static/ws/<id>.json)
+// ---------------------------------------------------------------------------
+
+func TestWsSleep(millis: Int64): Unit {
+    if (millis > 0) { sleep(Duration.millisecond * millis) }
+}
+
+func TestWsSetupMockTransport(exchange: Exchange, url: String): Unit {
+    let client = exchange.client(url)
+    client.setupMockTransport()
+}
+
+func TestWsPendingFutures(exchange: Exchange, url: String): Bool {
+    let client = exchange.client(url)
+    for (key in client.futures.keys()) {
+        if (let Some(f) <- (client.futures.jsGet(key) as FutureInterface)) {
+            if (!f.isDone()) { return true }
+        } else {
+            return true
+        }
+    }
+    false
+}
+
+func TestWsRequestWasSent(exchange: Exchange, url: String, id: String): Bool {
+    let client = exchange.client(url)
+    for (item in client.mockSentMessages) {
+        if (exchange.safeString(item, "id", None) == Option<String>.Some(id)) {
+            return true
+        }
+    }
+    false
+}
+
+func TestWsRejectPendingFutures(exchange: Exchange, url: String): Unit {
+    let client = exchange.client(url)
+    let keys = ArrayList<String>()
+    for (key in client.futures.keys()) { keys.add(key) }
+    for (key in keys) {
+        client.reject(ExchangeError("static ws test: the injected messages did not resolve the watch future"), key)
+    }
+}
+
+func TestWsInjectMessages(exchange: Exchange, url: String, messages: ArrayList<Any>, sequential: Bool): Unit {
+    let client = exchange.client(url)
+    for (i in 0..messages.size) {
+        let frame = messages[i]
+        var waited: Int64 = 0
+        while (!TestWsPendingFutures(exchange, url) && waited < 5000 && (sequential || !client.mockWatchReturned)) {
+            TestWsSleep(50)
+            waited += 50
+        }
+        let frameId = exchange.safeString(frame, "id", None)
+        if (let Some(fid) <- frameId) {
+            var waitedSent: Int64 = 0
+            while (!TestWsRequestWasSent(exchange, url, fid) && waitedSent < 5000) {
+                TestWsSleep(50)
+                waitedSent += 50
+            }
+        }
+        var actual: Any = frame
+        if (let Some(binaryFrame) <- exchange.safeString(frame, "binary", None)) {
+            actual = exchange.base16ToBinary(binaryFrame)
+        }
+        client.setMockRouteActive(true)
+        try {
+            exchange.routeMessage(client, actual)
+        } finally {
+            client.setMockRouteActive(false)
+        }
+        var settled: Int64 = 0
+        while (TestWsPendingFutures(exchange, url) && settled < 500) {
+            TestWsSleep(20)
+            settled += 20
+        }
+    }
+    TestWsSleep(50)
+    if (sequential) {
+        var waitedDone: Int64 = 0
+        while (!client.wsTestCompleted && waitedDone < 30000) {
+            TestWsRejectPendingFutures(exchange, url)
+            TestWsSleep(50)
+            waitedDone += 50
+        }
+    }
+    TestWsRejectPendingFutures(exchange, url)
+}
+
+func TestJsonRoundtripValue(value: Any): Any {
+    try {
+        JsonParse(JsonStringifyWithNull(value))
+    } catch (e: Exception) {
+        value
+    }
+}
+
+func TestAssertWsSentMessages(exchange: Exchange, url: String, data: Dict): Unit {
+    let expected = exchange.safeList(data, "sentMessages", None)
+    if (expected.isNone()) { return }
+    let expectedList = expected.getOrThrow()
+    let rawSkip = exchange.safeList(data, "sentSkipKeys", ArrayList<Any>())
+    let sentSkipKeys = ArrayList<String>()
+    for (item in rawSkip) {
+        if (let Some(s) <- (item as String)) {
+            sentSkipKeys.add(s)
+        }
+    }
+    let client = exchange.client(url)
+    let sentMessages = client.mockSentMessages
+    let sentLength = sentMessages.size
+    let expectedLength = expectedList.size
+    TestAssert(sentLength == expectedLength, "sent ws messages count mismatch: sent ${sentLength.toString()}, expected ${expectedLength.toString()}", AnyList(expectedList), AnyList(sentMessages), None)
+    for (i in 0..expectedLength) {
+        TestAssertStaticResponseOutput(exchange, sentSkipKeys, TestJsonRoundtripValue(sentMessages[i]), expectedList[i])
+    }
+}
+
+func TestWsInjectMessagesSafe(exchange: Exchange, url: String, messages: ArrayList<Any>, sequential: Bool): Unit {
+    let client = exchange.client(url)
+    try {
+        TestWsInjectMessages(exchange, url, messages, sequential)
+    } catch (e: Exception) {
+        client.mockError = e
+        client.wsTestCompleted = true
+        client.mockWatchReturned = true
+        // Surface the handler's real exception to a blocked watch() instead of the generic
+        // "not resolved" error, so a crashing handler is distinguishable from a hash mismatch.
+        let keys = ArrayList<String>()
+        for (key in client.futures.keys()) { keys.add(key) }
+        for (key in keys) {
+            client.reject(e, key)
+        }
+        throw e
+    }
+}
+
+func TestRunWsEntry(harness: TestHarness, method: String, data: Dict, skipKeys: ArrayList<String>): Unit {
+    let exchange = harness.asExchange()
+    let urlOpt = exchange.safeString(data, "url", None)
+    if (urlOpt.isNone()) {
+        throw ExchangeError("static ws fixture entry missing url")
+    }
+    let url = urlOpt.getOrThrow()
+    TestWsSetupMockTransport(exchange, url)
+    let client = exchange.client(url)
+    let messages = exchange.safeList(data, "messages", ArrayList<Any>())
+    let inputArgs = exchange.safeList(data, "input", ArrayList<Any>())
+    let hasHttpResponse = !IsNull(SafeValue(data, "httpResponse"))
+    if (hasHttpResponse) {
+        exchange.enableFetchMock = true
+        exchange.fetchMockByUrl = None
+        exchange.fetchMockResponse = SafeValue(data, "httpResponse")
+    }
+    let expectedResults = exchange.safeList(data, "parsedResponses", None)
+    var failure: ?Exception = None
+    var result: Any = NULL
+    try {
+        if (let Some(results) <- expectedResults) {
+            let injector = spawn { TestWsInjectMessagesSafe(exchange, url, messages, true) }
+            try {
+                for (i in 0..results.size) {
+                    if (!IsNull(client.mockError)) { throw ExchangeError(AnyToStr(client.mockError)) }
+                    // A multi-hash handler resolves futures one by one; wait until the previous
+                    // frame handler finished so the next watch cannot capture a sibling resolve.
+                    var routeWaited: Int64 = 0
+                    while (client.isMockRouteActive() && routeWaited < 2000) {
+                        TestWsSleep(5)
+                        routeWaited += 5
+                    }
+                    let resultItem = harness.invoke(method, inputArgs)
+                    TestAssertStaticResponseOutput(exchange, skipKeys, TestJsonRoundtripValue(resultItem), results[i])
+                }
+            } catch (e: Exception) {
+                failure = Some(e)
+            }
+            client.wsTestCompleted = true
+            try {
+                injector.get()
+            } catch (e: Exception) {
+                if (failure.isNone()) { failure = Some(e) }
+            }
+        } else {
+            let injector = spawn { TestWsInjectMessagesSafe(exchange, url, messages, false) }
+            try {
+                if (!IsNull(client.mockError)) { throw ExchangeError(AnyToStr(client.mockError)) }
+                result = harness.invoke(method, inputArgs)
+                client.mockWatchReturned = true
+            } catch (e: Exception) {
+                client.mockWatchReturned = true
+                failure = Some(e)
+            }
+            try {
+                injector.get()
+            } catch (e: Exception) {
+                if (failure.isNone()) { failure = Some(e) }
+            }
+            if (failure.isNone()) {
+                TestAssertStaticResponseOutput(exchange, skipKeys, TestJsonRoundtripValue(result), SafeValue(data, "parsedResponse"))
+            }
+        }
+    } finally {
+        exchange.enableFetchMock = false
+        exchange.fetchMockByUrl = None
+        exchange.fetchMockResponse = NULL
+    }
+    if (let Some(err) <- failure) { throw err }
+    TestAssertWsSentMessages(exchange, url, data)
+}
+
+func TestRunStaticWsFixture(exchangeId: String, testName: ?String, root: String): Int64 {
+    let fixturePath = "${root}/ts/src/test/static/ws/${exchangeId}.json"
+    let textOpt = TestReadTextMaybe(fixturePath)
+    if (textOpt.isNone()) {
+        println("[TEST_WARNING] tests not found: ${fixturePath}")
+        return 0
+    }
+    let exchangeData = AsDict(JsonParse(textOpt.getOrThrow()))
+    var methods = Dict()
+    if (let Some(m) <- (exchangeData.jsGet("methods") as Dict)) { methods = m }
+    let methodNames = methods.keys()
+    var totalEntries: Int64 = 0
+    for (method in methodNames) {
+        var entries = ArrayList<Any>()
+        if (let Some(list) <- (methods.jsGet(method) as ArrayList<Any>)) { entries = list }
+        totalEntries += entries.size
+    }
+    if (testName.isSome()) {
+        totalEntries = 1
+    }
+    var failures: Int64 = 0
+    for (method in methodNames) {
+        var entries = ArrayList<Any>()
+        if (let Some(list) <- (methods.jsGet(method) as ArrayList<Any>)) { entries = list }
+        for (i in 0..entries.size) {
+            var data = Dict()
+            if (let Some(d) <- (entries[i] as Dict)) { data = d }
+            let exchangeProbe = TestCreateOfflineHarness(root, exchangeId)
+            let probeExchange = exchangeProbe.asExchange()
+            let description = probeExchange.safeString(data, "description", None)
+            if (let Some(wanted) <- testName) {
+                let have = if (let Some(d) <- description) { d } else { "" }
+                if (have != wanted) {
+                    try { probeExchange.close() } catch (_: Exception) { }
+                    continue
+                }
+            }
+            let disabled = probeExchange.safeBool(data, "disabled", false)
+            let disabledString = probeExchange.safeString(data, "disabled", "")
+            let disabledCj = probeExchange.safeBool(data, "disabledCJ", false) || probeExchange.safeBool(data, "disabledCangjie", false)
+            if (disabled || disabledString.size > 0 || disabledCj) {
+                try { probeExchange.close() } catch (_: Exception) { }
+                continue
+            }
+            let exchange = probeExchange
+            TestApplyAuth(exchange, exchangeData, false)
+            TestApplyAuth(exchange, data, false)
+            let globalOptions = exchange.safeDict(exchangeData, "options", Dict())
+            if (globalOptions.keys().size > 0) {
+                exchange.extendExchangeOptions(globalOptions)
+            }
+            let entryOptions = exchange.safeDict(data, "options", Dict())
+            if (entryOptions.keys().size > 0) {
+                exchange.extendExchangeOptions(entryOptions)
+            }
+            let skipKeys = TestEffectiveSkipKeys(exchange, exchangeData, data)
+            try {
+                TestRunWsEntry(exchangeProbe, method, data, skipKeys)
+            } catch (e: Exception) {
+                failures += 1
+                let desc = if (let Some(d) <- description) { d } else { "" }
+                println("[TEST_FAILURE][CANGJIE][STATIC_WS][${exchange.id}][${method}][${desc}] ${e.toString()}")
+            } finally {
+                try { exchange.close() } catch (_: Exception) { }
+            }
+        }
+    }
+    if (failures > 0) {
+        return 1
+    }
+    let shown = if (testName.isSome()) { Int64(1) } else { totalEntries }
+    println("[INFO][CANGJIE][TEST_SUCCESS] ${shown.toString()} static ws tests passed.")
+    0
 }
 
 func TestRunStaticFixture(kind: String, exchangeId: String, testName: ?String, root: String): Int64 {
@@ -1982,6 +2287,7 @@ main(args: Array<String>): Int64 {
     var responseMode = false
     var idMode = false
     var wsMode = false
+    var wsTestsMode = false
     var exchangeId = ""
     var testName: ?String = None
     for (arg in args) {
@@ -1991,6 +2297,8 @@ main(args: Array<String>): Int64 {
             responseMode = true
         } else if (arg == "--idTests" || arg == "--idTest") {
             idMode = true
+        } else if (arg == "--wsTests" || arg == "--wsTest") {
+            wsTestsMode = true
         } else if (arg == "--ws") {
             wsMode = true
         } else if (arg.startsWith("--")) {
@@ -2005,8 +2313,8 @@ main(args: Array<String>): Int64 {
         println("[TEST_FAILURE][CANGJIE] test runner requires an exchange id (run-tests passes it after the exchange argument)")
         return 2
     }
-    if (wsMode) {
-        println("[TEST_FAILURE][CANGJIE] ${exchangeId}: WebSocket watch* tests are not wired for Cangjie yet")
+    if (wsMode && !wsTestsMode) {
+        println("[TEST_FAILURE][CANGJIE] ${exchangeId}: live WebSocket watch* tests are not wired for Cangjie yet")
         return 1
     }
     var root = "."
@@ -2015,6 +2323,9 @@ main(args: Array<String>): Int64 {
     }
     if (idMode) {
         return TestRunIdTests(exchangeId, root)
+    }
+    if (wsTestsMode) {
+        return TestRunStaticWsFixture(exchangeId, testName, root)
     }
     if (!requestMode && !responseMode) {
         return TestRunUnifiedTests(exchangeId, testName, root)

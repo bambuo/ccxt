@@ -104,6 +104,8 @@ export class CangjiePrintContext {
     readonly className: string;
     /** Printed superclass when overridden (an API class extends the base `Exchange`). */
     readonly superClassName: string | undefined;
+    /** REST parent module when printing a pro module (inherited method signatures). */
+    readonly parentMod: IRModule | undefined;
     readonly paramDefaults: CjParamDefaults;
     /** Hand-written base overloads keyed by bare method name (empty in unit tests). */
     readonly baseSigs: CjBaseSigs;
@@ -129,15 +131,22 @@ export class CangjiePrintContext {
     /** Declared fields visible on `this`: the base contract table, overridden by the printed class. */
     private declaredProps: Map<string, IRType>;
 
-    constructor(mod: IRModule, unit = '    ', className?: string, paramDefaults: CjParamDefaults = new Map(), superClassName?: string, baseSigs: CjBaseSigs = new Map()) {
+    constructor(mod: IRModule, unit = '    ', className?: string, paramDefaults: CjParamDefaults = new Map(), superClassName?: string, baseSigs: CjBaseSigs = new Map(), parentMod?: IRModule) {
         this.mod = mod;
         this.unit = unit;
         this.className = capitalizeCj(className ?? mod.metadata.className ?? mod.classes[0]?.name ?? 'Exchange');
         this.superClassName = superClassName === undefined ? undefined : capitalizeCj(superClassName);
         this.paramDefaults = paramDefaults;
         this.baseSigs = baseSigs;
+        this.parentMod = parentMod;
         this.declaredProps = new Map(Object.entries(CANGJIE_BASE_PROPERTIES));
         for (const p of mod.classes[0]?.properties ?? []) this.declaredProps.set(p.name, p.type);
+    }
+
+    /** True when the printed module or its inherited REST parent declares `method`. */
+    hasOwnOrParentMethod(method: string): boolean {
+        if (this.mod.classes.some((c) => c.methods.some((m) => m.name === method))) return true;
+        return this.parentMod?.classes.some((c) => c.methods.some((m) => m.name === method)) ?? false;
     }
 
     /** The hand-written overload of `method` taking `argc` arguments, when the driver supplied one. */
@@ -168,7 +177,51 @@ export class CangjiePrintContext {
             // Same rule as the printed signature: only a default-less optional parameter is nullable.
             return p.isOptional && p.defaultValue === undefined && !isOptionCj(cj) ? `?${cj}` : cj;
         }
+        if (this.parentMod !== undefined) {
+            for (const c of this.parentMod.classes) {
+                const m = c.methods.find((x) => x.name === method);
+                if (m === undefined) continue;
+                const p = m.params[i];
+                if (p === undefined) return undefined;
+                const ownParamCjs = m.params.map((x) => {
+                    const paramCj = cjType(x.type);
+                    return x.isOptional && x.defaultValue === undefined && !isOptionCj(paramCj) ? `?${paramCj}` : paramCj;
+                });
+                // Mirror alignOverrideParams from the REST print: an override whose printed
+                // parameter was aligned to a hand-written base slot prints with the base type
+                // (e.g. htx parseOHLCV(ohlcv: NullableDict) prints `Any` to match base Exchange).
+                const aligned = this.alignInheritedParamCjs(method, ownParamCjs);
+                return aligned[i];
+            }
+        }
         return undefined;
+    }
+
+    /** alignOverrideParams equivalent for inherited REST methods in a pro module. */
+    private alignInheritedParamCjs(method: string, ownCjs: string[]): string[] {
+        const overloads = this.baseSigs.get(method);
+        if (overloads === undefined) return ownCjs;
+        for (const o of overloads) {
+            if (o.paramCjs.length !== ownCjs.length) continue;
+            let compatible = true;
+            let anyLoose = false;
+            for (let i = 0; i < ownCjs.length; i++) {
+                const base = o.paramCjs[i];
+                const own = ownCjs[i];
+                if (base === own) continue;
+                if (base === 'Any') { anyLoose = true; continue; }
+                if (own === 'Any' && base === 'Dict') { anyLoose = true; continue; }
+                compatible = false;
+                break;
+            }
+            if (!compatible || !anyLoose) continue;
+            return ownCjs.map((own, i) => {
+                if (o.paramCjs[i] === 'Any' && own !== 'Any') return 'Any';
+                if (own === 'Any' && o.paramCjs[i] === 'Dict') return 'Dict';
+                return own;
+            });
+        }
+        return ownCjs;
     }
 
     /**

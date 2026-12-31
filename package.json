@@ -266,6 +266,7 @@
     "ws-tests-go": "npm run ti-go  -- --wsTests",
     "ws-tests-java": "./java/gradlew -p java :tests:run -- --args=\"--wsTests\"",
     "ws-tests-rust": "npm run ti-rust -- --wsTests",
+    "ws-tests-cangjie": "bash cangjie/scripts/test-offline.sh ws",
     "response-ts": "npm run ti-ts  -- --responseTests",
     "response-js": "npm run ti-js  -- --responseTests",
     "response-py-sync": "npm run ti-py  -- --responseTests --sync",

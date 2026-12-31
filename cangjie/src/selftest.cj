@@ -1180,7 +1180,10 @@ main(): Int64 {
     wsfReused.resolve(Int64(7))
     failed += expectBool("wsFuture.reusePending", wsfPending.isDone(), true)
     failed += expect("wsFuture.value", AnyToStr(wsfPending.waitResult()), "7")
-    failed += expectBool("wsFuture.freshAfterResolve", wsfClient.future("h1").isDone(), false)
+    // Direct FutureInterface.resolve leaves the settled future in `futures` (TS behavior:
+    // auth handlers resolve it directly and later watches share the result); client.resolve
+    // below deletes the key so the next watch gets a fresh future.
+    failed += expectBool("wsFuture.reuseResolved", wsfClient.future("h1").isDone(), true)
     let wsfSettled = wsfClient.future("h2")
     wsfSettled.reject(ExchangeError("boom"))
     failed += expectBool("wsFuture.settledNotReused", wsfClient.future("h2").isDone(), false)
@@ -1188,6 +1191,7 @@ main(): Int64 {
     let wsfRes = wsfClient2.future("r1")
     wsfClient2.resolve("ok", "r1")
     failed += expect("wsClient.resolve", AnyToStr(wsfRes.waitResult()), "ok")
+    failed += expectBool("wsFuture.freshAfterClientResolve", wsfClient2.future("r1").isDone(), false)
     let wsfRej = wsfClient2.future("r2")
     wsfClient2.reject(ExchangeError("bad"), "r2")
     let wsfRejCaught = try {

@@ -259,7 +259,7 @@ export function transpileCangjie(argv: string[]): void {
             const name = id.charAt(0).toUpperCase() + id.slice(1);
             // A pro module's class is the REST class plus the watch* layer: printed as
             // `<Rest>Pro <: <Rest>` so both share one package without colliding on the name.
-            const code = printer.printModule(mod, { className: `${name}Pro`, superClassName: proSuperClassName(id) });
+            const code = printer.printModule(mod, { className: `${name}Pro`, superClassName: proSuperClassName(id), parentModule: restMods.get(id) });
             writeFileSync(path.join(OUT_DIR, `${id}_pro.cj`), code);
             lines += code.split('\n').length;
         }

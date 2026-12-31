@@ -368,6 +368,17 @@ public class ListParams <: Dict & WsArrayLike {
     public func items(): ArrayList<Any> {
         this.rawItems
     }
+
+    public open func jsGet(k: String): Any {
+        let own = super.jsGet(k)
+        if (!IsNull(own)) { return own }
+        let parsed = ParseFloat(k)
+        if (!parsed.isNaN() && parsed == Float64(ToInt(parsed))) {
+            let idx = ToInt(parsed)
+            if (idx >= 0 && idx < this.rawItems.size) { return this.rawItems[idx] }
+        }
+        NULL
+    }
 }
 
 /** JS `typeof x === 'object'`: Dict or ArrayList. */
@@ -387,6 +398,35 @@ public func Size(x: Any): Int64 {
     if (let Some(v) <- (x as WsArrayLike)) { return v.items().size }
     if (let Some(v) <- (x as Dict)) { return v.keys().size }
     if (let Some(v) <- (x as String)) { return v.size }
+    if (let Some(v) <- (x as ArrayList<String>)) { return v.size }
+    if (let Some(v) <- (x as ArrayList<Dict>)) { return v.size }
+    if (let Some(v) <- (x as ArrayList<Int64>)) { return v.size }
+    if (let Some(v) <- (x as ArrayList<Float64>)) { return v.size }
+    if (let Some(v) <- (x as ArrayList<Bool>)) { return v.size }
+    if (let Some(v) <- (x as ArrayList<ArrayList<String>>)) { return v.size }
+    if (let Some(v) <- (x as ArrayList<ArrayList<Any>>)) { return v.size }
+    // Nullable containers: generated code often reads `.length` on a `?List` / `?Dict` variable;
+    // the Any bridge boxes the Option, so unwrap before measuring.
+    if (let Some(opt) <- (x as Option<ArrayList<Any>>)) {
+        if (let Some(v) <- opt) { return v.size }
+        return 0
+    }
+    if (let Some(opt) <- (x as Option<ArrayList<String>>)) {
+        if (let Some(v) <- opt) { return v.size }
+        return 0
+    }
+    if (let Some(opt) <- (x as Option<ArrayList<Dict>>)) {
+        if (let Some(v) <- opt) { return v.size }
+        return 0
+    }
+    if (let Some(opt) <- (x as Option<Dict>)) {
+        if (let Some(v) <- opt) { return v.keys().size }
+        return 0
+    }
+    if (let Some(opt) <- (x as Option<String>)) {
+        if (let Some(v) <- opt) { return v.size }
+        return 0
+    }
     0
 }
 
@@ -401,6 +441,13 @@ public func Size(x: Any): Int64 {
  */
 public func AsDict(x: Any): Dict {
     if (IsNull(x)) { return Dict() }
+    if (let Some(d) <- (x as Dict)) { return d }
+    // A JSON array flowing through a `Dict`-annotated API response slot (ccxt APIs often type
+    // list endpoints as Dict): keep the array shape behind the ListParams Dict subclass.
+    if (let Some(like) <- (x as WsArrayLike)) { return ListParams(like.items()) }
+    if (let Some(list) <- (x as ArrayList<Any>)) { return ListParams(list) }
+    if (let Some(list) <- (x as ArrayList<String>)) { return ListParams(AnyList(list)) }
+    if (let Some(list) <- (x as ArrayList<Dict>)) { return ListParams(AnyList(list)) }
     (x as Dict).getOrThrow()
 }
 
@@ -442,9 +489,16 @@ public func AsArr(x: Any): ArrayList<Any> {
         return out
     }
     if (let Some(list) <- (x as ArrayList<Float64>)) {
-        let out = ArrayList<Any>()
-        for (item in list) { out.add(item) }
-        return out
+        return AnyList(list)
+    }
+    if (let Some(list) <- (x as ArrayList<Bool>)) {
+        return AnyList(list)
+    }
+    if (let Some(list) <- (x as ArrayList<ArrayList<String>>)) {
+        return AnyList(list)
+    }
+    if (let Some(list) <- (x as ArrayList<ArrayList<Any>>)) {
+        return AnyList(list)
     }
     (x as ArrayList<Any>).getOrThrow()
 }
@@ -458,10 +512,12 @@ public func AsDictArr(x: Any): ArrayList<Dict> {
             out.add(d)
         } else if (let Some(row) <- (e as ArrayList<Any>)) {
             // An OHLCV row stored in a cache can flow through an object[] slot; wrap it so the
-            // caller's dict read still works (`row["0"]` style access rarely used, but no crash).
-            let wrapper = Dict()
-            for (i in 0..row.size) { wrapper.add("${i}", row[i]) }
-            out.add(wrapper)
+            // row can be read both as a dynamic list (WsArrayLike) and by numeric key.
+            out.add(ListParams(row))
+        } else if (let Some(like) <- (e as WsArrayLike)) {
+            out.add(ListParams(like.items()))
+        } else if (let Some(t) <- (e as (?Float64, ?Float64, ?Float64, ?Float64, ?Float64, ?Float64))) {
+            out.add(ListParams(wsOhlcvRowOf(t)))
         } else {
             out.add(AsDict(e))
         }
@@ -579,6 +635,22 @@ public func FloatToAny(x: Float64): Any {
 }
 
 /** TS `undefined` sentinel in a Float64 slot -> nullable Cangjie Option (NaN means missing). */
+/** Any -> ?Float64 with JS Number() semantics (NULL/NaN -> None). */
+public func AnyToOptFloat(x: Any): ?Float64 {
+    if (IsNull(x)) { return None }
+    let n = Num(x)
+    if (n.isNaN()) { return None }
+    Some(n)
+}
+
+/** Any -> ?Int64 with JS ToInteger semantics (NULL/NaN -> None). */
+public func AnyToOptInt(x: Any): ?Int64 {
+    if (IsNull(x)) { return None }
+    let n = Num(x)
+    if (n.isNaN()) { return None }
+    Some(ToInt(n))
+}
+
 public func FloatToOpt(x: Float64): ?Float64 {
     if (x.isNaN()) { return None }
     Some(x)
@@ -593,6 +665,14 @@ public func JsMod(a: Float64, b: Float64): Float64 {
 }
 
 public func Await<T>(x: T): T {
+    x
+}
+
+/** `await` on an Any-typed expression: resolves a WebSocket FutureInterface when present. */
+public func AwaitAny(x: Any): Any {
+    if (let Some(f) <- (x as FutureInterface)) {
+        return f.waitResult()
+    }
     x
 }
 

@@ -31,12 +31,14 @@ done
 
 HAS_BASE=false
 HAS_ID=false
+HAS_WS=false
 NEED_FIXTURES=false
 if [ "${#RUN_ARGS[@]}" -gt 0 ]; then
     for arg in "${RUN_ARGS[@]}"; do
         case "$arg" in
             --baseTests|--baseTest) HAS_BASE=true ;;
             --idTests|--idTest) HAS_ID=true ;;
+            --wsTests|--wsTest) HAS_WS=true ;;
             --request|--requestTests|--response|--responseTests) NEED_FIXTURES=true ;;
         esac
     done
@@ -69,12 +71,17 @@ fi
 
 case "$EXCHANGE_ID" in
     ''|*[!A-Za-z0-9]*)
-        echo "test-runner: usage: bash cangjie/scripts/test-runner.sh <exchange-id> [--request|--response|--idTests|--baseTests]" >&2
+        echo "test-runner: usage: bash cangjie/scripts/test-runner.sh <exchange-id> [--request|--response|--wsTests|--idTests|--baseTests]" >&2
         exit 2
         ;;
 esac
 
-if [ ! -f "$CJ_SRC/${EXCHANGE_ID}.cj" ]; then
+if [ "$HAS_WS" = true ]; then
+    if [ ! -f "$CJ_SRC/${EXCHANGE_ID}_pro.cj" ]; then
+        echo "test-runner: missing generated pro source $CJ_SRC/${EXCHANGE_ID}_pro.cj (run npm run pre-transpile-cj && npm run transpileCJPro)" >&2
+        exit 1
+    fi
+elif [ ! -f "$CJ_SRC/${EXCHANGE_ID}.cj" ]; then
     echo "test-runner: missing generated source $CJ_SRC/${EXCHANGE_ID}.cj (run npm run pre-transpile-cj && npx tsx build/cangjieTranspiler.ts ${EXCHANGE_ID})" >&2
     exit 1
 fi
@@ -90,6 +97,9 @@ lower_first() {
 # the most-derived method signatures first (aliases extend their parent exchange class).
 CHAIN_FILES=()
 current="$EXCHANGE_ID"
+if [ "$HAS_WS" = true ]; then
+    current="${EXCHANGE_ID}_pro"
+fi
 while :; do
     file="$CJ_SRC/${current}.cj"
     if [ ! -f "$file" ]; then
@@ -108,6 +118,16 @@ while :; do
         break
     fi
     case "$parent" in
+        *Pro)
+            pro_base="${parent%Pro}"
+            pro_name="$(lower_first "$pro_base")_pro.cj"
+            pro_file="$CJ_SRC/$pro_name"
+            if [ ! -f "$pro_file" ]; then
+                echo "test-runner: missing Pro parent source $pro_file" >&2
+                exit 1
+            fi
+            current="${pro_name%.cj}"
+            ;;
         *Api)
             api_base="${parent%Api}"
             api_name="$(lower_first "$api_base")_api.cj"
@@ -134,7 +154,14 @@ BIN="$OUT_DIR/test_${EXCHANGE_ID}"
 # Live unified-method and --idTests runs do not need static fixture methods in the dispatcher.
 {
     printf 'ID=%s\n' "$EXCHANGE_ID"
-    if [ "$NEED_FIXTURES" = true ]; then
+    if [ "$HAS_WS" = true ]; then
+        fixture="$CJ_REPO_ROOT/ts/src/test/static/ws/$EXCHANGE_ID.json"
+        if [ -f "$fixture" ]; then
+            printf '===CCXT_CJ_FIXTURE_BEGIN=== ws\n'
+            cat "$fixture"
+            printf '\n===CCXT_CJ_FIXTURE_END===\n'
+        fi
+    elif [ "$NEED_FIXTURES" = true ]; then
         for kind in request response; do
             fixture="$CJ_REPO_ROOT/ts/src/test/static/$kind/$EXCHANGE_ID.json"
             if [ -f "$fixture" ]; then

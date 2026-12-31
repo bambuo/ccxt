@@ -6,6 +6,8 @@ env:
   CANGJIE_VERSION: "1.2.1"
   # Representative exchange set for the offline static request/response fixture lane.
   CANGJIE_OFFLINE_EXCHANGES: "bitstamp coinbase kraken bitvavo bithumb bitso okx extended delta hollaex"
+  # Representative exchange set for the offline static WS frame fixture lane.
+  CANGJIE_WS_EXCHANGES: "bitstamp coinbase kraken bitvavo bithumb bybit okx gate binance paradex foxbit blofin bit2me"
   # Offline brokerId test set (all 30 official brokerId exchanges).
   CANGJIE_ID_EXCHANGES: "binance okx cryptocom bybit kucoin kucoinfutures bitget mexc htx woo bingx phemex blofin hyperliquid coinbaseinternational coinbase woofipro xt paradex hashkey cryptomus derive modetrade backpack toobit weex foxbit bithumb extended bit2me"
   # Official Cangjie 1.2.1 linux-x64 SDK archive. Override with repository variable CANGJIE_SDK_URL.
@@ -207,6 +209,15 @@ jobs:
           # even on scoped PRs that only transpiled another venue.
           npx tsx build/cangjieTranspiler.ts $CANGJIE_OFFLINE_EXCHANGES
           npm run test-cangjie-offline
+
+      - name: Cangjie static WS frame fixture tests
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          # Static WS fixtures replay official ts/src/test/static/ws/*.json frames through a
+          # mocked transport and assert the watch* results and sent subscription frames.
+          npx tsx build/cangjieTranspiler.ts --pro $CANGJIE_WS_EXCHANGES
+          npm run ws-tests-cangjie
 
       - name: Cangjie brokerId tests
         timeout-minutes: 30

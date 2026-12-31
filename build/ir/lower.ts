@@ -2763,8 +2763,22 @@ class SourceLowerer {
         case SyntaxKind.ConditionalExpression: {
             const cond = this.lowerExpr(node.condition, env);
             const { thenEnv, elseEnv } = this.computeBranchEnvs(node.condition, env);
-            const thenExpr = this.lowerExpr(node.whenTrue, thenEnv);
-            const elseExpr = this.lowerExpr(node.whenFalse, elseEnv);
+            let thenExpr = this.lowerExpr(node.whenTrue, thenEnv);
+            let elseExpr = this.lowerExpr(node.whenFalse, elseEnv);
+            // `x !== undefined ? transform(x) : x` uses the fallback x in the else branch; a
+            // null-narrowed env would type that bare identifier as null (Any in Cangjie) and
+            // lose its nullable/string binding type, printing a broken coercion.
+            const recheckFallback = (exprNode: any, envMap: FlowEnv, current: IRExpr): IRExpr => {
+                if (exprNode.kind === SyntaxKind.Identifier) {
+                    const outer = env.get(exprNode.text);
+                    if (outer !== undefined && envMap.get(exprNode.text)?.kind === 'null' && outer.kind !== 'null') {
+                        return this.lowerExpr(exprNode, env);
+                    }
+                }
+                return current;
+            };
+            thenExpr = recheckFallback(node.whenTrue, thenEnv, thenExpr);
+            elseExpr = recheckFallback(node.whenFalse, elseEnv, elseExpr);
             const resType = this.mergeTernaryTypes(thenExpr.type, elseExpr.type);
             return { kind: 'ternary', cond, thenExpr, elseExpr, type: resType, span };
         }
@@ -3759,6 +3773,11 @@ class SourceLowerer {
         }
         if (irTypeEquals(a, b)) {
             return a;
+        }
+        if (isNullableType(a) || isNullableType(b)) {
+            if (irTypeEquals(unwrapNullable(a), unwrapNullable(b))) {
+                return irNullable(unwrapNullable(a));
+            }
         }
         if (a.kind === 'any' || b.kind === 'any') {
             return irAny();

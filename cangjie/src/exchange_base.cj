@@ -950,24 +950,15 @@ public open class Exchange {
         this.handleOptionStringAndParams(source, methodName, "marginMode", defaultValue)
     }
 
-    /** handleOptionBoolAndParams2: `options[methodName][optionName1][optionName2]` (2-arg form). */
+    /** handleOptionBoolAndParams2: `handleOptionAndParams2` read as a boolean (see checkOptionBool). */
     public open func handleOptionBoolAndParams2(params: Dict, methodName: String, optionName1: String, optionName2: String, defaultValue: Bool): (Bool, Dict) {
-        var value = defaultValue
-        if (this.options.contains(methodName)) {
-            let sub = this.safeDict(this.options, methodName, Dict())
-            if (sub.contains(optionName1)) {
-                let nested = AsDict(sub.jsGet(optionName1))
-                if (nested.contains(optionName2)) {
-                    value = Truthy(nested.jsGet(optionName2))
-                }
-            }
-        }
-        var paramsOmitted = params
-        if (params.contains(optionName2)) {
-            value = Truthy(params.jsGet(optionName2))
-            paramsOmitted = this.omit(params, ArrayList<String>([optionName2]))
-        }
-        (value, paramsOmitted)
+        let (value, paramsOmitted) = this.handleOptionAndParams2(params, methodName, optionName1, optionName2, defaultValue)
+        (Truthy(value), paramsOmitted)
+    }
+
+    public open func handleOptionBoolAndParams2(params: Dict, methodName: String, optionName1: String, optionName2: String, defaultValue: ?Bool): (?Bool, Dict) {
+        let (value, paramsOmitted) = this.handleOptionAndParams2(params, methodName, optionName1, optionName2, OptToAny(defaultValue))
+        (this.checkOptionBool(Some(methodName), optionName1, value), paramsOmitted)
     }
 
     public open func safeBool2(o: Any, k1: Any, k2: Any, _default: Bool): Bool {
@@ -1334,12 +1325,20 @@ public open class Exchange {
     public open func safeList(o: Any, k: Any, _default: ?ArrayList<Any>): ?ArrayList<Any> {
         let v = SafeValue(o, k)
         if (let Some(l) <- (v as ArrayList<Any>)) { return l }
+        if (let Some(like) <- (v as WsArrayLike)) { return like.items() }
+        if (let Some(l) <- (v as ArrayList<String>)) { return AnyList(l) }
+        if (let Some(l) <- (v as ArrayList<Dict>)) { return AnyList(l) }
+        if (let Some(l) <- (v as ArrayList<Int64>)) { return AnyList(l) }
+        if (let Some(l) <- (v as ArrayList<Float64>)) { return AnyList(l) }
+        if (let Some(l) <- (v as ArrayList<Bool>)) { return AnyList(l) }
+        if (let Some(l) <- (v as ArrayList<ArrayList<String>>)) { return AnyList(l) }
+        if (let Some(l) <- (v as ArrayList<ArrayList<Any>>)) { return AnyList(l) }
         _default
     }
 
     public open func safeList(o: Any, k: Any, _default: ArrayList<Any>): ArrayList<Any> {
-        let v = SafeValue(o, k)
-        if (let Some(l) <- (v as ArrayList<Any>)) { return l }
+        let resolved = this.safeList(o, k, Some(_default))
+        if (let Some(l) <- resolved) { return l }
         _default
     }
 
@@ -1416,8 +1415,13 @@ public open class Exchange {
     }
 
     public open func incrementingNonce(): Int64 {
-        this.nonceCounter += 1
-        this.nonceCounter * 1000 + Now()
+        let currentNonce = this.nonce()
+        this.lockLastNonce()
+        let lastNonce = this.safeInteger(this.options, "lastNonce", 0.0)
+        let result = if (currentNonce > lastNonce) { currentNonce } else { lastNonce + 1 }
+        this.options.add("lastNonce", result)
+        this.unlockLastNonce()
+        result
     }
 
     // -----------------------------------------------------------------------
@@ -1443,9 +1447,8 @@ public open class Exchange {
     public open func toArray(x: Any): ArrayList<Any> {
         if (IsNull(x)) { return ArrayList<Any>() }
         if (let Some(like) <- (x as WsArrayLike)) { return like.items() }
-        if (let Some(list) <- (x as ArrayList<Any>)) { return list }
         if (let Some(d) <- (x as Dict)) { return d.values() }
-        ArrayList<Any>()
+        AsArr(x)
     }
 
     public open func filterBy(objects: Any, key: String, value: Any, out: ArrayList<Any>): ArrayList<Any> {
@@ -1743,7 +1746,28 @@ public open class Exchange {
     }
 
     public open func currencyToPrecision(code: ?String, fee: Any, networkCode: ?String): ?String {
-        Some(AnyToStr(fee))
+        if (code.isNone()) {
+            throw ArgumentsRequired("${this.id} currencyToPrecision() requires a code argument")
+        }
+        let codeValue = code.getOrThrow()
+        let currency = this.safeDict(this.currencies, codeValue, Dict())
+        var precision = SafeValue(currency, "precision")
+        if (let Some(nc) <- networkCode) {
+            let networks = this.safeDict(currency, "networks", Dict())
+            let networkItem = this.safeDict(networks, nc, Dict())
+            let networkPrecision = SafeValue(networkItem, "precision")
+            if (!IsNull(networkPrecision)) {
+                precision = networkPrecision
+            }
+        }
+        if (IsNull(precision)) {
+            if (let Some(s) <- (fee as String)) { return Some(s) }
+            return Some(this.numberToString(fee))
+        }
+        let roundingMode = this.safeInteger(this.options, "currencyToPrecisionRoundingMode", Float64(ROUND))
+        let mode = this.precisionMode ?? DECIMAL_PLACES
+        let padding = this.paddingMode ?? NO_PADDING
+        this.decimalToPrecision(fee, roundingMode, precision, mode, padding)
     }
 
     public open func isTickPrecision(): Bool {
@@ -3322,6 +3346,22 @@ public open class Exchange {
                 }
             }
         }
+        let contracts = this.safeString(out, "contracts", None)
+        let contractSize = this.safeString(OptToAny(market), "contractSize", None)
+        let price = this.safeString(out, "price", None)
+        var baseValue = this.safeString(out, "baseValue", None)
+        var quoteValue = this.safeString(out, "quoteValue", None)
+        if (baseValue.isNone() && contracts.isSome() && contractSize.isSome() && price.isSome()) {
+            baseValue = Precise.stringMul(contracts, contractSize)
+        }
+        if (quoteValue.isNone() && baseValue.isSome() && price.isSome()) {
+            quoteValue = Precise.stringMul(baseValue, price)
+        }
+        out.add("contracts", FloatToAny(this.parseNumber(OptToAny(contracts), None)))
+        out.add("contractSize", FloatToAny(this.parseNumber(OptToAny(contractSize), None)))
+        out.add("price", FloatToAny(this.parseNumber(OptToAny(price), None)))
+        out.add("baseValue", FloatToAny(this.parseNumber(OptToAny(baseValue), None)))
+        out.add("quoteValue", FloatToAny(this.parseNumber(OptToAny(quoteValue), None)))
         out
     }
 
@@ -3431,22 +3471,23 @@ public open class Exchange {
         throw ExchangeError("${this.id} eddsa(): invalid ed25519 seed")
     }
 
-    /** handleOptionStringAndParams2: `options[methodName][k1][k2]` (nested dict form). */
+    /** handleOptionStringAndParams2: `handleOptionAndParams2` read as a string. */
+    public open func handleOptionStringAndParams2(params: Dict, methodName: String, optionName1: String, optionName2: String, defaultValue: String): (String, Dict) {
+        let (value, paramsOmitted) = this.handleOptionStringAndParams2(params, methodName, optionName1, optionName2, Some(defaultValue))
+        (value ?? defaultValue, paramsOmitted)
+    }
+
     public open func handleOptionStringAndParams2(params: Dict, methodName: String, optionName1: String, optionName2: String, defaultValue: ?String): (?String, Dict) {
-        var value = defaultValue
-        if (this.options.contains(methodName)) {
-            let sub = this.safeDict(this.options, methodName, Dict())
-            if (sub.contains(optionName1)) {
-                let nested = AsDict(sub.jsGet(optionName1))
-                value = this.safeString(nested, optionName2, value)
+        let (value, paramsOmitted) = this.handleOptionAndParams2(params, methodName, optionName1, optionName2, OptToAny(defaultValue))
+        var strValue: ?String = None
+        if (!IsNull(value)) {
+            if (let Some(s) <- (value as String)) {
+                strValue = Some(s)
+            } else {
+                strValue = Some(AnyToStr(value))
             }
         }
-        var paramsOmitted = params
-        if (params.contains(optionName2)) {
-            value = this.safeString(params, optionName2, value)
-            paramsOmitted = this.omit(params, ArrayList<String>([optionName2]))
-        }
-        (value, paramsOmitted)
+        (strValue, paramsOmitted)
     }
 
     public open func parseLiquidation(liquidation: Dict, market: ?Dict): Dict {
@@ -3948,85 +3989,72 @@ public open class Exchange {
     /** TS overload 1: `defaultValue: string` — the tuple's first element is non-nullable. */
     public open func handleOptionStringAndParams(params: Dict, methodName: String, optionName: String, defaultValue: String): (String, Dict) {
         let (value, paramsOmitted) = this.handleOptionStringAndParams(params, methodName, optionName, Some(defaultValue))
-        (value.getOrThrow(), paramsOmitted)
+        (value ?? defaultValue, paramsOmitted)
     }
 
     /** TS overload 2: `defaultValue?: Str` — the first tuple element stays nullable (`None`
      * only matches the Option parameter, a bare literal only the overload above). */
     public open func handleOptionStringAndParams(params: Dict, methodName: String, optionName: String, defaultValue: ?String): (?String, Dict) {
-        // exchange option → params → default (safeValue2 (options, methodName, optionName) semantics)
-        var value = defaultValue
-        if (this.options.contains(methodName)) {
-            let sub = this.safeDict(this.options, methodName, Dict())
-            value = this.safeString(sub, optionName, value)
+        let (value, paramsOmitted) = this.handleOptionAndParams(params, methodName, optionName, OptToAny(defaultValue))
+        var strValue: ?String = None
+        if (!IsNull(value)) {
+            if (let Some(s) <- (value as String)) {
+                strValue = Some(s)
+            } else {
+                strValue = Some(AnyToStr(value))
+            }
         }
-        if (this.options.contains(optionName)) {
-            value = this.safeString(this.options, optionName, value)
+        (strValue, paramsOmitted)
+    }
+
+    /** TS checkOptionBool: "true"/"false" strings and 1/0 numbers read as booleans; any other
+     * present non-boolean throws BadRequest. */
+    public open func checkOptionBool(methodName: ?String, optionName: String, value: Any): ?Bool {
+        if (IsNull(value)) { return None }
+        if (let Some(b) <- (value as Bool)) { return Some(b) }
+        if (let Some(s) <- (value as String)) {
+            if (s == "true" || s == "1") { return Some(true) }
+            if (s == "false" || s == "0") { return Some(false) }
         }
-        var paramsOmitted = params
-        if (params.contains(optionName)) {
-            value = this.safeString(params, optionName, value)
-            paramsOmitted = this.omit(params, ArrayList<String>([optionName]))
+        if (let Some(i) <- (value as Int64)) {
+            if (i == 1) { return Some(true) }
+            if (i == 0) { return Some(false) }
         }
-        (value, paramsOmitted)
+        if (let Some(f) <- (value as Float64)) {
+            if (f == 1.0) { return Some(true) }
+            if (f == 0.0) { return Some(false) }
+        }
+        var label = "exchange-wide"
+        if (let Some(m) <- methodName) {
+            label = "${m}()"
+        }
+        throw BadRequest("${this.id} ${label} option ${optionName} must be a boolean")
     }
 
     /** TS overload 1: `defaultValue: boolean` — non-nullable first tuple element. */
     public open func handleOptionBoolAndParams(params: Dict, methodName: String, optionName: String, defaultValue: Bool): (Bool, Dict) {
-        var value = defaultValue
-        if (this.options.contains(methodName)) {
-            let sub = this.safeDict(this.options, methodName, Dict())
-            if (sub.contains(optionName)) {
-                value = Truthy(sub.jsGet(optionName))
-            }
-        }
-        if (this.options.contains(optionName)) {
-            value = Truthy(this.options.jsGet(optionName))
-        }
-        var paramsOmitted = params
-        if (params.contains(optionName)) {
-            value = Truthy(params.jsGet(optionName))
-            paramsOmitted = this.omit(params, ArrayList<String>([optionName]))
-        }
-        (value, paramsOmitted)
+        let (value, paramsOmitted) = this.handleOptionBoolAndParams(params, methodName, optionName, Some(defaultValue))
+        (value ?? defaultValue, paramsOmitted)
     }
 
     /** TS overload 2: `defaultValue?: Bool` — the first tuple element stays nullable. */
     public open func handleOptionBoolAndParams(params: Dict, methodName: String, optionName: String, defaultValue: ?Bool): (?Bool, Dict) {
-        let (value, paramsOmitted) = this.handleOptionBoolAndParams(params, methodName, optionName, defaultValue ?? false)
-        if (defaultValue.isNone() && !this.options.contains(methodName) && !this.options.contains(optionName) && !params.contains(optionName)) {
-            return (None, paramsOmitted)
-        }
-        (Some(value), paramsOmitted)
+        let (value, paramsOmitted) = this.handleOptionAndParams(params, methodName, optionName, OptToAny(defaultValue))
+        (this.checkOptionBool(Some(methodName), optionName, value), paramsOmitted)
     }
 
     /** TS overload 1: `defaultValue: number` — the integer returns as a bare Int64. */
     public open func handleOptionIntegerAndParams(params: Dict, methodName: String, optionName: String, defaultValue: Float64): (Int64, Dict) {
-        var value = ToInt(defaultValue)
-        if (this.options.contains(methodName)) {
-            let sub = this.safeDict(this.options, methodName, Dict())
-            if (sub.contains(optionName)) {
-                value = ToInt(Num(sub.jsGet(optionName)))
-            }
-        }
-        if (this.options.contains(optionName)) {
-            value = ToInt(Num(this.options.jsGet(optionName)))
-        }
-        var paramsOmitted = params
-        if (params.contains(optionName)) {
-            value = ToInt(Num(params.jsGet(optionName)))
-            paramsOmitted = this.omit(params, ArrayList<String>([optionName]))
-        }
-        (value, paramsOmitted)
+        let (value, paramsOmitted) = this.handleOptionIntegerAndParams(params, methodName, optionName, Some(defaultValue))
+        (value ?? ToInt(defaultValue), paramsOmitted)
     }
 
     /** TS overload 2: `defaultValue?: Int` — the first tuple element stays nullable. */
     public open func handleOptionIntegerAndParams(params: Dict, methodName: String, optionName: String, defaultValue: ?Float64): (?Int64, Dict) {
-        let (value, paramsOmitted) = this.handleOptionIntegerAndParams(params, methodName, optionName, defaultValue ?? 0.0)
-        if (defaultValue.isNone() && !this.options.contains(methodName) && !this.options.contains(optionName) && !params.contains(optionName)) {
-            return (None, paramsOmitted)
-        }
-        (Some(value), paramsOmitted)
+        let defaultAny: Any = if (let Some(d) <- defaultValue) { ToInt(d) } else { NULL }
+        let (value, paramsOmitted) = this.handleOptionAndParams(params, methodName, optionName, defaultAny)
+        if (IsNull(value)) { return (None, paramsOmitted) }
+        (Some(ToInt(Num(value))), paramsOmitted)
     }
 
     public open func handleUntilOption(key: String, request: Dict, params: Dict, multiplier: Float64): (Dict, Dict) {
@@ -6586,14 +6614,9 @@ public open class Exchange {
     }
 
     public open func handleOptionIntegerAndParams2(params: Dict, methodName: String, optionName1: String, optionName2: String, defaultValue: ?Int64): (?Int64, Dict) {
-        let first = this.handleOptionAndParams2(params, methodName, optionName1, optionName2, defaultValue ?? NULL)
-        let value = first[0]
-        let newParams = first[1]
-        var intValue: ?Int64 = None
-        if (!IsNull(value)) {
-            intValue = Some(ToInt(Num(value)))
-        }
-        (intValue, newParams)
+        let (value, newParams) = this.handleOptionAndParams2(params, methodName, optionName1, optionName2, OptToAny(defaultValue))
+        if (IsNull(value)) { return (None, newParams) }
+        (Some(ToInt(Num(value))), newParams)
     }
 
     public open func handleOptionIntegerAndParams2(params: Dict, methodName: String, optionName1: String, optionName2: String, defaultValue: Float64): (?Int64, Dict) {
@@ -7358,6 +7381,13 @@ public open class Exchange {
         WsMakeOrderBook(snapshot, depth)
     }
 
+    public open func orderBook(snapshot: Dict, depth: ?Int64): WsOrderBook {
+        if (let Some(d) <- depth) {
+            return WsMakeOrderBook(snapshot, d)
+        }
+        WsMakeOrderBook(snapshot, 9007199254740991)
+    }
+
     public open func indexedOrderBook(): IndexedOrderBook {
         WsMakeIndexedOrderBook(Dict(), 9007199254740991)
     }
@@ -7370,6 +7400,13 @@ public open class Exchange {
         WsMakeIndexedOrderBook(snapshot, depth)
     }
 
+    public open func indexedOrderBook(snapshot: Dict, depth: ?Int64): IndexedOrderBook {
+        if (let Some(d) <- depth) {
+            return WsMakeIndexedOrderBook(snapshot, d)
+        }
+        WsMakeIndexedOrderBook(snapshot, 9007199254740991)
+    }
+
     public open func countedOrderBook(): CountedOrderBook {
         WsMakeCountedOrderBook(Dict(), 9007199254740991)
     }
@@ -7380,6 +7417,13 @@ public open class Exchange {
 
     public open func countedOrderBook(snapshot: Dict, depth: Int64): CountedOrderBook {
         WsMakeCountedOrderBook(snapshot, depth)
+    }
+
+    public open func countedOrderBook(snapshot: Dict, depth: ?Int64): CountedOrderBook {
+        if (let Some(d) <- depth) {
+            return WsMakeCountedOrderBook(snapshot, d)
+        }
+        WsMakeCountedOrderBook(snapshot, 9007199254740991)
     }
 
     public open func handleMessage(client: Client, message: Dict): Unit {}
@@ -8223,6 +8267,13 @@ func arrayIndexKey(k: Any, n: Int64): ?Int64 {
     None
 }
 
+func RawIndex<T>(list: ArrayList<T>, k: Any): Any {
+    if (let Some(index) <- arrayIndexKey(k, list.size)) {
+        return list[index]
+    }
+    NULL
+}
+
 /** `d[k]` on an Any-typed container: missing key or non-container reads as undefined (raw). */
 func RawValue(o: Any, k: Any): Any {
     if (let Some(d) <- (o as Dict)) {
@@ -8237,6 +8288,30 @@ func RawValue(o: Any, k: Any): Any {
         }
         return NULL
     }
+    // OHLCV rows are represented as 6-tuples; dynamic helpers (safeInteger/safeNumber/sortBy)
+    // read their slots by index.
+    if (let Some(tuple) <- (o as (?Float64, ?Float64, ?Float64, ?Float64, ?Float64, ?Float64))) {
+        if (let Some(index) <- arrayIndexKey(k, Int64(6))) {
+            if (index == 0) { return OptToAny(tuple[0]) }
+            if (index == 1) { return OptToAny(tuple[1]) }
+            if (index == 2) { return OptToAny(tuple[2]) }
+            if (index == 3) { return OptToAny(tuple[3]) }
+            if (index == 4) { return OptToAny(tuple[4]) }
+            if (index == 5) { return OptToAny(tuple[5]) }
+        }
+        return NULL
+    }
+    if (let Some(tuple) <- (o as (Float64, Float64, Float64, Float64, Float64, Float64))) {
+        if (let Some(index) <- arrayIndexKey(k, Int64(6))) {
+            if (index == 0) { return tuple[0] }
+            if (index == 1) { return tuple[1] }
+            if (index == 2) { return tuple[2] }
+            if (index == 3) { return tuple[3] }
+            if (index == 4) { return tuple[4] }
+            if (index == 5) { return tuple[5] }
+        }
+        return NULL
+    }
     // Optional receivers are common: `safeString(market, 'symbol')` where market: ?Dict and
     // generated calls pass `Option<Dict>.Some(market)`.
     if (let Some(optDict) <- (o as Option<Dict>)) {
@@ -8246,17 +8321,34 @@ func RawValue(o: Any, k: Any): Any {
         return NULL
     }
     if (let Some(list) <- (o as ArrayList<Any>)) {
-        if (let Some(index) <- arrayIndexKey(k, list.size)) {
-            return list.jsGet(index)
-        }
-        return NULL
+        return RawIndex(list, k)
     }
     if (let Some(optList) <- (o as Option<ArrayList<Any>>)) {
         if (let Some(list) <- optList) {
-            if (let Some(index) <- arrayIndexKey(k, list.size)) {
-                return list.jsGet(index)
-            }
-            return NULL
+            return RawIndex(list, k)
+        }
+        return NULL
+    }
+    // Typed generic lists are invariant, so each concrete ArrayList<T> boxed into Any needs its
+    // own branch before indexing (`symbolsAndTimeframes` rows are ArrayList<String>).
+    if (let Some(list) <- (o as ArrayList<String>)) { return RawIndex(list, k) }
+    if (let Some(list) <- (o as ArrayList<Int64>)) { return RawIndex(list, k) }
+    if (let Some(list) <- (o as ArrayList<Float64>)) { return RawIndex(list, k) }
+    if (let Some(list) <- (o as ArrayList<Bool>)) { return RawIndex(list, k) }
+    if (let Some(list) <- (o as ArrayList<Dict>)) { return RawIndex(list, k) }
+    if (let Some(list) <- (o as ArrayList<ArrayList<String>>)) { return RawIndex(list, k) }
+    if (let Some(list) <- (o as ArrayList<ArrayList<Any>>)) { return RawIndex(list, k) }
+    if (let Some(list) <- (o as ArrayList<?Float64>)) { return RawIndex(list, k) }
+    if (let Some(list) <- (o as ArrayList<Option<String>>)) { return RawIndex(list, k) }
+    if (let Some(list) <- (o as ArrayList<Option<Int64>>)) { return RawIndex(list, k) }
+    if (let Some(list) <- (o as ArrayList<Option<Float64>>)) { return RawIndex(list, k) }
+    if (let Some(list) <- (o as ArrayList<Option<Bool>>)) { return RawIndex(list, k) }
+    if (let Some(list) <- (o as ArrayList<Option<Dict>>)) { return RawIndex(list, k) }
+    // Typed runtime containers (orderbook sides, ArrayCache, WsArrayLike wrappers): index their rows.
+    if (let Some(like) <- (o as WsArrayLike)) {
+        let items = like.items()
+        if (let Some(index) <- arrayIndexKey(k, items.size)) {
+            return items.jsGet(index)
         }
         return NULL
     }

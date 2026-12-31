@@ -2001,20 +2001,20 @@ export default class gate extends gateRest {
             await this.loadMarkets ();
         }
         const symbolsNormalized: string[] = this.marketSymbols (symbols, undefined, true, true);
-        const market = this.getMarketFromSymbols (symbolsNormalized);
+        const market: NullableDict = (symbolsNormalized.length > 0) ? this.getMarketFromSymbols (symbolsNormalized) : undefined;
         let type: Str = undefined;
         let query: NullableDict = undefined;
-        if (this.isGateStock (market) || this.safeBool (params, 'stock', false)) {
+        if (this.isGateStock (market as Market) || this.safeBool (params, 'stock', false)) {
             throw new NotSupported (this.id + ' watchMyLiquidationsForSymbols does not support native stocks');
         }
-        [ type, query ] = this.handleMarketTypeAndParams ('watchMyLiquidationsForSymbols', market, params);
+        [ type, query ] = this.handleMarketTypeAndParams ('watchMyLiquidationsForSymbols', market as Market, params);
         const typeId: string = this.getSupportedMapping (type, {
             'future': 'futures',
             'swap': 'futures',
             'option': 'options',
         });
         let subType: Str = undefined;
-        [ subType, query ] = this.handleSubTypeAndParams ('watchMyLiquidationsForSymbols', market, query);
+        [ subType, query ] = this.handleSubTypeAndParams ('watchMyLiquidationsForSymbols', market as Market, query);
         const isInverse = (subType === 'inverse');
         const url = this.getUrlByMarketType (type, isInverse);
         const payload: Str[] = [];

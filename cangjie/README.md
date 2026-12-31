@@ -16,12 +16,12 @@ compiled and run by `scripts/selftest.sh`.
 | `src/exchange_base.cj` | hand-written `Exchange` base: HTTP/signing, markets, pagination, WS client/watch helpers |
 | `src/ws_*.cj` | hand-written WS runtime: `FutureInterface`, libcurl `WsConnection`, `Client`/`WsClient`, `SyncDict`, caches, `WsOrderBook` |
 | `src/mexc_proto.cj` | hand-written MEXC PushDataV3ApiWrapper protobuf decoder for binary WS frames |
-| `tests/test_runner.cj` | hand-written test runner: static request/response fixtures, live public unified-method tests, `--idTests`, and base-test wrapper |
+| `tests/test_runner.cj` | hand-written test runner: static request/response/WS frame fixtures, live public unified-method tests, `--idTests`, and base-test wrapper |
 | `scripts/runtime-files.txt` | canonical list of the 27 hand-written runtime sources compiled into every exchange (single source of truth; `selftest.cj` is separate) |
 | `scripts/env.sh` | shared toolchain resolution (`CJC`, `CANGJIE_HOME`, version check, macOS `SDKROOT`, runtime library paths) |
 | `scripts/selftest.sh` | compile + run the offline runtime selftest |
-| `scripts/test-runner.sh` | generate dispatch + compile + run one exchange (fixtures, live unified, idTests, baseTests) |
-| `scripts/test-offline.sh` | static request/response fixture tests for the representative set |
+| `scripts/test-runner.sh` | generate dispatch + compile + run one exchange (request/response/WS fixtures, live unified, idTests, baseTests) |
+| `scripts/test-offline.sh` | static request/response/WS fixture tests for the representative sets |
 | `scripts/build-exchange.sh` | compile one exchange's REST chain (+ Pro closure) to a static library |
 | `scripts/build-all.sh` | compile every generated REST + Pro exchange in parallel |
 | `target/` | gitignored build output (`target/ci`, `target/tests`) |
@@ -78,6 +78,14 @@ npm run test-cangjie-offline         # same via npm
 npm run request-cangjie -- bitstamp  # single mode/exchange
 node run-tests --cangjie --request --response bitstamp coinbase kraken
 
+# Static WS frame fixture tests (official ts/src/test/static/ws/<ex>.json): replay canned
+# frames through the mocked WS transport, assert watch* results and sent subscription frames.
+# All 52 exchange fixtures verified locally; representative CI set bitstamp, coinbase, kraken,
+# bitvavo, bithumb, bybit, okx, gate, binance, paradex, foxbit, blofin, bit2me.
+bash cangjie/scripts/test-offline.sh ws
+npm run ws-tests-cangjie              # same via npm
+bash cangjie/scripts/test-runner.sh bitstamp --wsTests  # single exchange
+
 # Live public unified-method tests (no static fixture flags -> loadMarkets + fetchCurrencies/
 # fetchTicker/fetchTickers/fetchOrderBook/fetchTrades/fetchOHLCV/fetchStatus/fetchTime):
 bash cangjie/scripts/test-runner.sh bitstamp
@@ -109,6 +117,7 @@ Environment variables: `CJC` (compiler path), `CANGJIE_HOME`, `CJ_OUT` (override
 directory for any script), `CJ_TEST_OUT` (dispatch/binaries for `test-runner.sh`, default
 `cangjie/target/tests`), `JOBS` (default parallelism of `build-all.sh`),
 `CANGJIE_OFFLINE_EXCHANGES` (representative fixture set, default `bitstamp coinbase kraken bitvavo bithumb bitso okx extended delta hollaex`),
+`CANGJIE_WS_EXCHANGES` (representative static WS fixture set, default `bitstamp coinbase kraken bitvavo bithumb bybit okx gate binance paradex foxbit blofin bit2me`),
 `CANGJIE_ID_EXCHANGES` (default all 30 official brokerId exchanges: `binance okx cryptocom bybit kucoin kucoinfutures bitget mexc htx woo bingx phemex blofin hyperliquid coinbaseinternational coinbase woofipro xt paradex hashkey cryptomus derive modetrade backpack toobit weex foxbit bithumb extended bit2me`),
 `CJ_ALLOW_VERSION_MISMATCH=1` (skip the cjc version assertion).
 
@@ -126,6 +135,12 @@ directory for any script), `CJ_TEST_OUT` (dispatch/binaries for `test-runner.sh`
   (32 + 18), bithumb (67 + 66), bitso (14 + 3), okx (174 + 50), extended (46 + 41), delta
   (27 + 9), hollaex (23 + 11). A further 36 venues (46 exchanges total) also pass both lanes
   locally when run individually via `test-runner.sh <id> --request --response`.
+- Static WS fixture runner reads `ts/src/test/static/ws/<ex>.json`, builds the same per-exchange
+  typed dispatcher, puts the client in mocked-transport mode (`setupMockTransport`), replays
+  text/binary frames from `messages` through `routeMessage`, asserts `parsedResponse(s)` with
+  `skipKeys` semantics and checks `sentMessages` frames (`sentSkipKeys`). All 52 WS fixture
+  exchanges (399 entries across 36 methods) pass locally; CI runs the 12-exchange representative
+  set via `npm run ws-tests-cangjie`.
 - Unified-method runner executes the live public subset (`loadMarkets`, `fetchCurrencies`,
   `fetchTicker`, `fetchTickers`, `fetchOrderBook`, `fetchTrades`, `fetchOHLCV`, `fetchStatus`,
   `fetchTime`) through the same typed dispatcher and validates ticker/tickers/orderbook/trades/
@@ -168,7 +183,10 @@ Runs on `ubuntu-latest` on push/PR to `main`/`master` and `workflow_dispatch`. S
 5. `npm run test-cangjie`, `npm run pre-transpile-cj`, REST + Pro transpile,
    `bash cangjie/scripts/selftest.sh`, static request/response fixtures
    (`npx tsx build/cangjieTranspiler.ts $CANGJIE_OFFLINE_EXCHANGES` + `npm run test-cangjie-offline`,
-   representative `bitstamp coinbase kraken bitvavo bithumb bitso okx extended delta hollaex`), brokerId tests (`npx tsx build/cangjieTranspiler.ts
+   representative `bitstamp coinbase kraken bitvavo bithumb bitso okx extended delta hollaex`),
+   static WS frame fixtures (`npx tsx build/cangjieTranspiler.ts --pro $CANGJIE_WS_EXCHANGES` +
+   `npm run ws-tests-cangjie`, representative `bitstamp coinbase kraken bitvavo bithumb bybit okx
+   gate binance paradex foxbit blofin bit2me`), brokerId tests (`npx tsx build/cangjieTranspiler.ts
    $CANGJIE_ID_EXCHANGES` + `npm run id-tests-cangjie`), then `build-all.sh` (full) or
    `build-exchange.sh <id>` (scoped, `timeout-minutes: 60` for the compile step; job timeout
    90 minutes).
@@ -183,16 +201,23 @@ for static request/response fixtures, live public unified methods and `--idTests
 
 - Covered offline: printer/IR unit tests, runtime selftest (+ `--baseTests` wrapper), official
   static request/response fixtures for the 10-exchange representative set above (46 of the 92
-  fixture exchanges verified locally; the dispatcher accepts other compatible ids),
+  fixture exchanges verified locally; the dispatcher accepts other compatible ids), static WS
+  frame fixtures for all 52 WS exchanges verified locally (12-exchange representative set in CI),
   brokerId (`--idTests`) for all 30 official brokerId exchanges, and per-exchange REST/Pro compile
   gates (smoke set on scoped PRs, all 106 REST + 78 Pro exchanges on full builds);
-  `.github/workflows/cangjie.yml` runs the static fixture + full brokerId suites on every
-  Cangjie run.
+  `.github/workflows/cangjie.yml` runs the static request/response + WS fixture + full brokerId
+  suites on every Cangjie run.
 - Covered live (manual/smoke): public unified-method suite (`loadMarkets` + fetch* subset) on
   bitstamp, coinbase and kraken, plus the Cangjie Pro WS smoke exchanges listed above.
-- Not yet covered: the full `ts/src/test/base/**` suite beyond the runtime selftest, static WS
-  frame fixtures, the remaining fixture exchanges beyond the 10-exchange CI set (46 of 92
+- Not yet covered: the full `ts/src/test/base/**` suite beyond the runtime selftest, the
+  remaining static request/response fixture exchanges beyond the 10-exchange CI set (46 of 92
   verified locally), and any automated live lane.
+
+- Static WS fixtures use `Client.setupMockTransport()`: no socket is opened, outgoing frames are
+  recorded in `mockSentMessages`, and the test runner injects fixture frames through
+  `routeMessage`. `Client.reusableFuture` returns the stored settled future (auth handlers keep it
+  in `futures`) so follow-up watches reuse authentication; `AwaitAny` resolves a `FutureInterface`
+  hidden behind `Any`.
 
 ## WebSocket / Pro runtime notes
 

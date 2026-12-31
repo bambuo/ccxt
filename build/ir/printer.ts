@@ -17,6 +17,9 @@ export interface IRPrintOptions {
     className?: string;
     /** Override the printed superclass name (the same module's parent is the base `Exchange`). */
     superClassName?: string;
+    /** Cangjie: REST module of a pro module printed as `<Rest>Pro <: <Rest>`, so calls to inherited
+     * REST methods use the REST class's printed signature instead of the base Exchange overload. */
+    parentModule?: IRModule;
     /** Hand-written Cangjie base overloads (parameter + return Cangjie types), scraped by the
      * Cangjie driver off the runtime base — cangjie-only, other printers ignore it. */
     baseMethodSigs?: import('./printers/cangjie/context.js').CjBaseSigs;

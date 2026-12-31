@@ -233,6 +233,26 @@ public open class Client {
     public var startedConnecting: Bool = false
     /** TS Exchange.enableRateLimit; exchange_base can gate throttleWsSend() on it. */
     public var enableRateLimit: Bool = true
+    /** Static WS fixture mock transport: outgoing frames are recorded and no socket is opened. */
+    public var mockMode: Bool = false
+    public var mockSentMessages: ArrayList<Any> = ArrayList<Any>()
+    public var wsTestCompleted: Bool = false
+    /** Set by the static WS runner after the non-sequential watch call has returned once. */
+    public var mockWatchReturned: Bool = false
+    /** Frame handler currently executing (test runner serializes the next watch call on it). */
+    private var mockRouteActive: Bool = false
+
+    public func setMockRouteActive(active: Bool): Unit {
+        synchronized(this.mutex) { this.mockRouteActive = active }
+    }
+
+    public func isMockRouteActive(): Bool {
+        var active = false
+        synchronized(this.mutex) { active = this.mockRouteActive }
+        active
+    }
+    /** A frame-handler exception from the injector rejects pending/new watch futures instead of hanging. */
+    public var mockError: Any = NULL
 
     public let dispatchLock = Mutex()
     private let mutex = Mutex()
@@ -376,7 +396,52 @@ public open class Client {
     }
 
     public func reusableFuture(messageHash: String): FutureInterface {
+        // TS returns the future stored in `futures[messageHash]` even after it settled (auth
+        // handlers resolve it without deleting the entry so later watchers share the result).
+        if (let Some(existing) <- (this.futures.jsGet(messageHash) as FutureInterface)) {
+            if (!existing.isFailed()) {
+                return existing
+            }
+        }
         this.future(messageHash)
+    }
+
+    /** Put the client into an already-connected mocked state (TS setupWsMockTransport). */
+    public func setupMockTransport(): Unit {
+        synchronized(this.mutex) {
+            this.mockMode = true
+            this.startedConnecting = true
+            this.opened = true
+            this.connecting = false
+            this.closedByUser = false
+            this.mockSentMessages = ArrayList<Any>()
+            this.wsTestCompleted = false
+            this.mockWatchReturned = false
+            this.mockError = NULL
+        }
+    }
+
+    func mockRecordSent(message: Any): Unit {
+        var parsed: Any = message
+        if (let Some(s) <- (message as String)) {
+            let trimmed = s.trim()
+            if (trimmed.startsWith("{") || trimmed.startsWith("[") || trimmed.startsWith("\"")) {
+                try {
+                    parsed = JsonParse(QuoteWsLongIntegers(trimmed))
+                } catch (e: Exception) {
+                    parsed = message
+                }
+            }
+        } else {
+            try {
+                parsed = JsonParse(JsonStringify(message, NULL))
+            } catch (e: Exception) {
+                parsed = message
+            }
+        }
+        synchronized(this.mutex) {
+            this.mockSentMessages.add(parsed)
+        }
     }
 
     public func future(messageHash: String): FutureInterface {
@@ -385,10 +450,13 @@ public open class Client {
         synchronized(this.mutex) {
             var reuse = false
             if (let Some(existing) <- (this.futures.jsGet(messageHash) as FutureInterface)) {
-                // Only pending futures are shared: TS deletes settled futures from `futures`,
-                // while callers that call FutureInterface.reject directly (watchMultiple)
-                // leave the settled object behind; never hand that stale failure to a new watcher.
-                if (!existing.isDone()) {
+                // Share a pending future, and also a settled *successful* one: auth handlers
+                // resolve futures directly without deleting the map entry (TS does the same and
+                // `future()` returns it again). Under the static mock, the injected login frame
+                // can resolve the future before watch() re-enters client.future(); recreating it
+                // there would leave the watcher waiting on the next frame forever. A settled
+                // failure is never shared so a fresh watcher gets a fresh attempt.
+                if (!existing.isDone() || !existing.isFailed()) {
                     f = existing
                     reuse = true
                 }
@@ -400,6 +468,10 @@ public open class Client {
             if (this.rejections.contains(messageHash)) {
                 rejected = Some(this.rejections.jsGet(messageHash))
                 this.rejections.remove(messageHash)
+            }
+            if (rejected.isNone() && this.mockMode && !IsNull(this.mockError)) {
+                rejected = Some(this.mockError)
+                this.futures.remove(messageHash)
             }
         }
         if (let Some(r) <- rejected) {
@@ -517,6 +589,7 @@ public open class Client {
     }
 
     public func connect(backoffDelay: Int64): Unit {
+        if (this.mockMode) { return }
         var shouldDial = false
         synchronized(this.mutex) {
             if (this.opened) { return }
@@ -685,12 +758,17 @@ public open class Client {
 
     /** True when the socket is dialed and still open. */
     public func isOpen(): Bool {
+        var mock = false
+        var mockOpen = false
         var open = false
         var c: ?WsConnection = None
         synchronized(this.mutex) {
+            mock = this.mockMode
+            mockOpen = this.opened && !this.closedByUser
             open = this.opened && !this.closedByUser
             c = this.conn
         }
+        if (mock) { return mockOpen }
         if (!open) { return false }
         if (let Some(conn) <- c) {
             return !conn.isClosed()
@@ -768,6 +846,10 @@ public open class Client {
 
     /** Synchronous send used by the exchange base and `watch*`. */
     public func sendSync(message: Any): Unit {
+        if (this.mockMode) {
+            this.mockRecordSent(message)
+            return
+        }
         var text = ""
         if (let Some(s) <- (message as String)) {
             text = s

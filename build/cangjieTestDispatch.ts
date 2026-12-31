@@ -415,6 +415,8 @@ function argExpr(param: ParamSig, index: number, tsParams: TsDefault[] | undefin
             return `TestArgOptStrList(args, ${index}, ${cjDefaultFor(param, index, tsParams)})`;
         case 'ArrayList<Any>':
             return `TestArgAnyList(args, ${index})`;
+        case 'ArrayList<ArrayList<String>>':
+            return `TestArgNestedStrList(args, ${index})`;
         default:
             throw new Error(`cangjieTestDispatch: unsupported parameter type '${t}' for ${param.name}`);
     }
