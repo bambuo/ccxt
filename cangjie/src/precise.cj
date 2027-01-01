@@ -83,6 +83,19 @@ public class Precise {
         if (negative && !(digits.size == 1 && digits[0] == 0)) {
             out.append("-")
         }
+        if (scale < 0) {
+            // TS Precise.toString for negative decimals: append (-decimals) zeros.
+            if (digits.size == 1 && digits[0] == 0) { return "0" }
+            for (d in digits) {
+                out.append(d.toString())
+            }
+            var k = scale
+            while (k < 0) {
+                out.append("0")
+                k += 1
+            }
+            return out.toString()
+        }
         var i = 0
         let intCount = digits.size - scale
         if (intCount <= 0) {
@@ -234,7 +247,6 @@ public class Precise {
         let bdNonZero = !(bd.size == 1 && bd[0] == 0)
         if (!bdNonZero) { return None }
         var p = precision
-        if (p < 0) { p = 0 }
         let aZero = ad.size == 1 && ad[0] == 0
         if (aZero) { return Some("0") }
         let bigA = BigInt.parse(Precise.digitsString(ad), radix: 10)
@@ -382,30 +394,45 @@ public class Precise {
         Precise.compare(a, b) == 0
     }
 
+    /** TS `stringOr (string1, string2)`: bitwise OR of the scaled integer representations. */
+    public static func stringOr(a: ?String, b: ?String): ?String {
+        if (a.isNone() || b.isNone()) { return None }
+        let (ad, ascale, aneg) = Precise.parts(a)
+        let (bd, _, bneg) = Precise.parts(b)
+        let zero = BigInt.parse("0", radix: 10)
+        var bigA = BigInt.parse(Precise.digitsString(ad), radix: 10)
+        if (aneg && !(ad.size == 1 && ad[0] == 0)) { bigA = zero - bigA }
+        var bigB = BigInt.parse(Precise.digitsString(bd), radix: 10)
+        if (bneg && !(bd.size == 1 && bd[0] == 0)) { bigB = zero - bigB }
+        let result = bigA | bigB
+        let isNegative = result < zero
+        let raw = if (isNegative) { (zero - result).toString() } else { result.toString() }
+        let digits = ArrayList<Int64>()
+        for (byteVal in raw.toArray()) {
+            if (byteVal >= b'0' && byteVal <= b'9') {
+                digits.add(Int64(byteVal - b'0'))
+            }
+        }
+        if (digits.size == 0) { digits.add(0) }
+        Precise.trimLeft(digits)
+        Some(Precise.toStringOf(digits, ascale, isNegative))
+    }
+
     public static func stringEquals(a: ?String, b: ?String): Bool {
         if (a.isNone() || b.isNone()) { return false }
         Precise.compare(a, b) == 0
     }
 
     public static func stringAbs(a: ?String): ?String {
-        if (let Some(s) <- a) {
-            if (s.size > 0 && s.toArray()[0] == b'-') {
-                return s[1..s.size]
-            }
-            return s
-        }
-        None
+        if (a.isNone()) { return None }
+        let (d, s, _) = Precise.parts(a)
+        Some(Precise.toStringOf(d, s, false))
     }
 
     public static func stringNeg(a: ?String): ?String {
-        if (let Some(s) <- a) {
-            if (s.size > 0 && s.toArray()[0] == b'-') {
-                return s[1..s.size]
-            }
-            if (s == "0") { return s }
-            return "-" + s
-        }
-        None
+        if (a.isNone()) { return None }
+        let (d, s, n) = Precise.parts(a)
+        Some(Precise.toStringOf(d, s, !n))
     }
 
     public static func stringMod(a: ?String, b: ?String): ?String {
@@ -419,18 +446,20 @@ public class Precise {
         Precise.stringSub(a, aligned)
     }
 
-    /** TS `stringMin (string1, string2)`: the smaller of two decimal strings. */
+    /** TS `stringMin (string1, string2)`: the smaller of two decimal strings (normalized output). */
     public static func stringMin(a: ?String, b: ?String): ?String {
         if (a.isNone() || b.isNone()) { return None }
-        if (Precise.compare(a, b) <= 0) { return a }
-        b
+        let chosen = if (Precise.compare(a, b) <= 0) { a } else { b }
+        let (d, s, n) = Precise.parts(chosen)
+        Some(Precise.toStringOf(d, s, n))
     }
 
-    /** TS `stringMax (string1, string2)`: the larger of two decimal strings. */
+    /** TS `stringMax (string1, string2)`: the larger of two decimal strings (normalized output). */
     public static func stringMax(a: ?String, b: ?String): ?String {
         if (a.isNone() || b.isNone()) { return None }
-        if (Precise.compare(a, b) >= 0) { return a }
-        b
+        let chosen = if (Precise.compare(a, b) >= 0) { a } else { b }
+        let (d, s, n) = Precise.parts(chosen)
+        Some(Precise.toStringOf(d, s, n))
     }
 
     /** TS `stringGe (string1, string2)`: `a >= b` in the decimal domain. */

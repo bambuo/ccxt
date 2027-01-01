@@ -656,6 +656,13 @@ public func UShr(x: Int64, n: Int64): Int64 {
 /** Dynamic `.key` read on Any (a Dict underneath). */
 public func Prop(x: Any, k: String): Any {
     if (let Some(d) <- (x as Dict)) { return d.jsGet(k) }
+    if (let Some(ex) <- (x as Exchange)) { return ex.getProperty(ex, k, NULL) }
+    if (let Some(c) <- (x as ArrayCache)) {
+        if (k == "hashmap") { return c.hashmap }
+    }
+    if (let Some(c) <- (x as ArrayCacheByTimestamp)) {
+        if (k == "hashmap") { return c.hashmap }
+    }
     NULL
 }
 
@@ -897,25 +904,34 @@ public func Now(): Int64 {
     DateTime.now().toUnixTimeStamp().toMilliseconds()
 }
 
-/** Milliseconds -> ISO8601 UTC with milliseconds, JS `new Date(ms).toISOString()`. */
+/** Milliseconds -> ISO8601 UTC with milliseconds, JS `new Date(ms).toISOString()` (TS civil-from-days). */
 public func Iso8601(ms: Int64): String {
-    let dt = DateTime.ofEpoch(second: ms / 1000, nanosecond: Int64(UInt64(ms % 1000) * 1000000u64))
-    let base = dt.format(DateTimeFormat.RFC3339) // 2023-11-14T22:13:20Z
-    let padded = Int64(UInt64(ms % 1000) + 1000u64).toString()
-    let frac = ".${padded[1..4]}"
-    // Splice the fraction in before the trailing Z (or offset).
-    let bytes = base.toArray()
-    var cut = bytes.size
-    var i = bytes.size - 1
-    while (i >= 0) {
-        let c = bytes[i]
-        if (c == b'Z' || c == b'+' || (c == b'-' && i < bytes.size - 5)) {
-            cut = i
-            break
-        }
-        i -= 1
+    let seconds = ms / 1000
+    let milliseconds = ms - seconds * 1000
+    let timeOfDay = seconds - (seconds / 86400) * 86400
+    let day = (seconds - timeOfDay) / 86400
+    let z = day + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let dayOfMonth = doy - (153 * mp + 2) / 5 + 1
+    let month = if (mp < 10) { mp + 3 } else { mp - 9 }
+    let yearExact = yoe + era * 400
+    let year = if (month <= 2) { yearExact + 1 } else { yearExact }
+    let yearString = if (year > 9999) {
+        "+" + year.toString().padStartWith(6, "0")
+    } else if (year >= 1000) {
+        year.toString()
+    } else {
+        year.toString().padStartWith(4, "0")
     }
-    base[0..cut] + frac + base[cut..base.size]
+    let hours = timeOfDay / 3600
+    let minutesSeconds = timeOfDay - hours * 3600
+    let minutes = minutesSeconds / 60
+    let secondsOfMinute = minutesSeconds - minutes * 60
+    yearString + "-" + month.toString().padStartWith(2, "0") + "-" + dayOfMonth.toString().padStartWith(2, "0") + "T" + hours.toString().padStartWith(2, "0") + ":" + minutes.toString().padStartWith(2, "0") + ":" + secondsOfMinute.toString().padStartWith(2, "0") + "." + milliseconds.toString().padStartWith(3, "0") + "Z"
 }
 
 /** ISO8601 -> milliseconds. std's RFC3339 parser takes neither fractional seconds nor a missing

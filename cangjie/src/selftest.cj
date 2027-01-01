@@ -1229,7 +1229,7 @@ main(): Int64 {
     failed += expect("wsClient.protocolHeader", AnyToStr(wshHeaders.jsGet("Sec-WebSocket-Protocol")), "graphql-ws")
     failed += expect("wsClient.baseHeader", AnyToStr(wshHeaders.jsGet("X-Test")), "1")
     let wstEx = Exchange()
-    wstEx.rateLimit = Some(Int64(25))
+    wstEx.rateLimit = Some(Float64(25.0))
     let wstClient = wstEx.client("wss://example.com/ws")
     failed += expectBool("wsThrottle.enabledFlag", wstClient.enableRateLimit, true)
     let wstStart = Now()

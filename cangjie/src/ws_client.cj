@@ -140,11 +140,11 @@ public class WsThrottler {
     private var queue: ArrayList<WsThrottleWaiter> = ArrayList<WsThrottleWaiter>()
     private var running: Bool = false
 
-    public init(rateLimit: ?Int64) {
+    public init(rateLimit: ?Float64) {
         var rate: Float64 = 1000000000.0
         if (let Some(ms) <- rateLimit) {
-            if (ms > 0) {
-                rate = 1.0 / Float64(ms)
+            if (ms > 0.0) {
+                rate = 1.0 / ms
             }
         }
         this.refillRate = rate
@@ -364,7 +364,7 @@ public open class Client {
         var active: ?WsThrottler = None
         synchronized(this.throttleMutex) {
             if (this.throttler.isNone()) {
-                var rateLimit: ?Int64 = None
+                var rateLimit: ?Float64 = None
                 if (let Some(ex) <- this.exchange) {
                     rateLimit = ex.rateLimit
                 }

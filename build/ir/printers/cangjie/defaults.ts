@@ -145,7 +145,14 @@ export function collectHandwrittenParamDefaults(sourceFile: ts.SourceFile, class
         const params = handwrittenParams(parameters);
         if (params !== undefined) {
             if (owner === undefined) {
-                if (!table.has(name)) table.set(name, params);
+                const existing = table.get(name);
+                if (existing === undefined) {
+                    table.set(name, params);
+                } else if (!existing.some((p) => p.defaultValue !== undefined) && params.some((p) => p.defaultValue !== undefined)) {
+                    // Overloaded free functions (hmac/hash/...): the first declaration may be a
+                    // required-signature overload; prefer the one that carries the real default.
+                    table.set(name, params);
+                }
             } else {
                 addClassParamDefaults(table, { name: owner, methods: [{ name, params }] });
             }

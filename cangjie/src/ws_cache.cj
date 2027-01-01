@@ -128,6 +128,24 @@ func wsDynamicList(value: Any): ArrayList<Any> {
     if (let Some(list) <- (value as ArrayList<Any>)) {
         return list
     }
+    if (let Some(list) <- (value as ArrayList<Float64>)) {
+        return AnyList(list)
+    }
+    if (let Some(list) <- (value as ArrayList<Int64>)) {
+        return AnyList(list)
+    }
+    if (let Some(list) <- (value as ArrayList<String>)) {
+        return AnyList(list)
+    }
+    if (let Some(list) <- (value as ArrayList<Bool>)) {
+        return AnyList(list)
+    }
+    if (let Some(list) <- (value as ArrayList<Dict>)) {
+        return AnyList(list)
+    }
+    if (let Some(list) <- (value as ArrayList<ArrayList<Float64>>)) {
+        return AnyList(list)
+    }
     if (let Some(like) <- (value as WsArrayLike)) {
         return like.items()
     }

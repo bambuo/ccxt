@@ -40,22 +40,34 @@ export class CangjiePrinter implements IRPrinter {
 
 function renderModule(ctx: CangjiePrintContext, includeHeader: boolean, includeImports: boolean): string {
     const cls = ctx.mod.classes[0];
-    if (!cls) {
-        throw new Error(`CangjiePrinter: module ${ctx.mod.fileName} contains no class declaration`);
-    }
-    const classBody = renderClass(ctx, cls);
-
     const lines: string[] = [];
     if (includeHeader) lines.push(...GENERATED_HEADER);
+    if (cls) {
+        const classBody = renderClass(ctx, cls);
+        if (includeImports) {
+            // Generated exchanges share one package with the hand-written runtime: `extend` blocks
+            // on std types are only visible inside the package that declares them.
+            lines.push(`package ${RT.package}`, '');
+            const imports = [...ctx.neededImports].sort();
+            for (const pkg of imports) lines.push(`import ${pkg}.*`);
+            if (imports.length > 0) lines.push('');
+        }
+        lines.push(...classBody);
+        return `${lines.join('\n')}\n`;
+    }
+    // Test-style modules without a class declaration: print the top-level functions into the
+    // shared `ccxt` package so the test runner can call them directly.
+    const functions: string[] = [];
+    for (const f of ctx.mod.functions) {
+        functions.push(...renderFunction(ctx, f));
+    }
     if (includeImports) {
-        // Generated exchanges share one package with the hand-written runtime: `extend` blocks
-        // on std types are only visible inside the package that declares them.
         lines.push(`package ${RT.package}`, '');
         const imports = [...ctx.neededImports].sort();
         for (const pkg of imports) lines.push(`import ${pkg}.*`);
         if (imports.length > 0) lines.push('');
     }
-    lines.push(...classBody);
+    lines.push(...functions);
     return `${lines.join('\n')}\n`;
 }
 
@@ -293,8 +305,26 @@ function renderFunction(ctx: CangjiePrintContext, f: IRMethod): string[] {
     const out = commentLines(ctx, f.comments, 1);
     const spec = resolveCjMethodSpec(f);
     ctx.beginMethod(spec, f.body);
+    const name = cjIdent(f.name);
     try {
-        out.push(`public func ${cjIdent(f.name)}(${publicParams(ctx, spec)}): ${spec.cjReturnType} {`);
+        if (!spec.isAsync && spec.reassigned.size === 0) {
+            out.push(`public func ${name}(${publicParams(ctx, spec)}): ${spec.cjReturnType} {`);
+            out.push(...renderBody(ctx, f, 1, spec.cjReturnType));
+            out.push('}');
+            return out;
+        }
+        const core = `${f.name}Core`;
+        const callArgs = spec.params.map((p) => cjIdent(p.name)).join(', ');
+        const returns = spec.isAsync ? `Future<${spec.cjReturnType}>` : spec.cjReturnType;
+        out.push(`public func ${name}(${publicParams(ctx, spec)}): ${returns} {`);
+        out.push(spec.isAsync ? `    return spawn { ${core}(${callArgs}) }` : `    return ${core}(${callArgs})`);
+        out.push('}', '');
+        out.push(`private func ${core}(${coreParams(ctx, spec)}): ${spec.cjReturnType} {`);
+        for (const p of spec.params) {
+            if (!spec.reassigned.has(p.name)) continue;
+            ctx.declareVar(p.name, p.type, p.cjType);
+            out.push(`    var ${cjIdent(p.name)} = ${cjIdent(p.name)}${ARG_SUFFIX}`);
+        }
         out.push(...renderBody(ctx, f, 1, spec.cjReturnType));
         out.push('}');
         return out;

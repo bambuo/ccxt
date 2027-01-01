@@ -12,15 +12,17 @@ package ccxt
 import std.collection.*
 import std.time.*
 import std.fs.*
+import std.env.*
+import std.convert.*
 import std.sync.*
 import std.math.numeric.BigInt
 
 public open class Exchange {
     // dictionaries
     public var options: Dict = Dict()
-    public var exceptions: Dict = Dict()
+    public var exceptions: ?Dict = None
     public var httpExceptions: Dict = Dict()
-    public var timeframes: Dict = Dict()
+    public var timeframes: ?Dict = None
     public var userAgents: Dict = Dict([
         ("chrome", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/62.0.3202.94 Safari/537.36"),
         ("chrome39", "Mozilla/5.0 (Windows NT 6.1; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/39.0.2171.71 Safari/537.36"),
@@ -29,7 +31,7 @@ public open class Exchange {
     public var headers: Dict = Dict()
     public var urls: Dict = Dict()
     public var has: Dict = Dict()
-    public var features: Dict = Dict()
+    public var features: ?Dict = None
     public var limits: Dict = Dict()
     public var fees: Dict = Dict()
     public var balance: Dict = Dict()
@@ -41,10 +43,11 @@ public open class Exchange {
     public var quoteCurrencies: ?Dict = None
     /** TS base `precision` (usually undefined; some venues put it in describe()). */
     public var precision: Any = NULL
+    public var api: Any = NULL
     // TS `networkAliases`(alias -> unified network code; aliases are accepted as input only)
     public var networkAliases: Dict = Dict([("ETH", "ERC20"), ("TRX", "TRC20"), ("BSC", "BEP20"), ("BSC20", "BEP20"), ("CRONOS", "CRC20"), ("ARB", "ARBITRUM"), ("ARBONE", "ARBITRUM"), ("ARBNOVA", "ARBITRUM_NOVA")])
-    public var accounts: ArrayList<Dict> = ArrayList<Dict>()
-    public var accountsById: Dict = Dict()
+    public var accounts: ?ArrayList<Dict> = None
+    public var accountsById: ?Dict = None
     public var commonCurrencies: Dict = Dict()
     /** TS `requiredCredentials` defaults: overridden per exchange by describe(). */
     public var requiredCredentials: Dict = Dict([("apiKey", true), ("secret", true), ("uid", false), ("accountId", false), ("login", false), ("password", false), ("twofa", false), ("privateKey", false), ("walletAddress", false), ("token", false)])
@@ -84,13 +87,15 @@ public open class Exchange {
     // numbers & flags
     public var precisionMode: ?Int64 = None
     public var paddingMode: ?Int64 = None
-    public var rateLimit: ?Int64 = None
+    public var rateLimit: ?Float64 = None
     public var timeout: ?Int64 = None
     public var symbols: ArrayList<String> = ArrayList<String>()
     public var codes: ?ArrayList<String> = None
     public var ids: ?ArrayList<String> = None
     public var newUpdates: Bool = true
     public var alias: Bool = false
+    public var certified: Bool = false
+    public var pro: Bool = false
     public var sandbox: Bool = false
     public var testnet: Bool = false
     public var isSandboxModeEnabled: Bool = false
@@ -117,7 +122,7 @@ public open class Exchange {
     public var last_request_path: ?String = None
     public var lastRestRequestTimestamp: Int64 = 0
     public var fetchHistoryCacheSize: Int64 = 0
-    public var fetchHistoryCache: ArrayList<Any> = ArrayList<Any>()
+    public var fetchHistoryCache: ArrayList<Dict> = ArrayList<Dict>()
     /** Offline test hook (ts tests set exchange.fetch): when enabled, fetch2 returns this JSON value. */
     public var enableFetchMock: Bool = false
     public var fetchMockResponse: Any = NULL
@@ -135,6 +140,21 @@ public open class Exchange {
     public var wsProxy: ?String = None
     public var wssProxy: ?String = None
     public var wsSocksProxy: ?String = None
+    // TS constructor mirrors every camelCase property onto a snake_case alias; tests read both.
+    public var proxy: Any = NULL
+    public var proxy_url: ?String = None
+    public var proxy_url_callback: Any = NULL
+    public var http_proxy: ?String = None
+    public var http_proxy_callback: Any = NULL
+    public var https_proxy: ?String = None
+    public var https_proxy_callback: Any = NULL
+    public var socks_proxy: ?String = None
+    public var socks_proxy_callback: Any = NULL
+    public var ws_proxy: ?String = None
+    public var wss_proxy: ?String = None
+    public var ws_socks_proxy: ?String = None
+    public var countries: ?Any = None
+    public var status: Dict = Dict([("status", "ok"), ("updated", NULL), ("eta", NULL), ("url", NULL), ("info", NULL)])
     public var httpStatusTexts: Dict = Dict()
     public var throttler: ?Throttler = None
     public var tokenBucket: ?Dict = None
@@ -186,10 +206,85 @@ public open class Exchange {
             }
             this.setMarkets(rows, NULL)
         }
+        // TS afterConstruct(): init the request rate limiter and apply sandbox/testnet config.
+        this.initRestRateLimiter()
+        let isSandbox = this.safeBool2(this.options, "sandbox", "testnet", false)
+        if (isSandbox) {
+            this.setSandboxMode(true)
+        }
+        if (let Some(cfg) <- this.pendingConfig) {
+            if (this.safeBool(cfg, "sandbox", false) || this.safeBool(cfg, "testnet", false)) {
+                this.setSandboxMode(true)
+            }
+        }
+    }
+
+    /** getDefaultOptions: TS Exchange default options merged under describe/config options. */
+    public open func getDefaultOptions(): Dict {
+        Dict([
+            ("withdrawTagRequiredCurrencies", AnyList(ArrayList<String>(["XRP", "XLM", "EOS", "ATOM", "HBAR", "TON", "KAVA", "STX", "XEM", "IOST", "OSMO", "WAXP"]))),
+        ])
+    }
+
+    /** getProperty: dynamic property read for the shared test helpers (exchangeProp). */
+    public open func getProperty(obj: Any, property: String, defaultValue: Any): Any {
+        if (property == "apiKey") { return this.apiKey }
+        if (property == "secret") { return this.secret }
+        if (property == "uid") { return this.uid }
+        if (property == "password") { return this.password }
+        if (property == "privateKey") { return this.privateKey }
+        if (property == "walletAddress") { return this.walletAddress }
+        if (property == "token") { return this.token }
+        if (property == "twofa") { return this.twofa }
+        if (property == "accountId") { return this.accountId }
+        if (property == "login") { return this.login }
+        if (property == "name") { return OptToAny(this.name) }
+        if (property == "version") { return OptToAny(this.version) }
+        if (property == "hostname") { return OptToAny(this.hostname) }
+        if (property == "rateLimit") { return OptToAny(this.rateLimit) }
+        if (property == "timeout") { return OptToAny(this.timeout) }
+        if (property == "precisionMode") { return OptToAny(this.precisionMode) }
+        if (property == "paddingMode") { return OptToAny(this.paddingMode) }
+        if (property == "tokenBucket") { return OptToAny(this.tokenBucket) }
+        if (property == "proxyUrl") { return OptToAny(this.proxyUrl) }
+        if (property == "httpProxy") { return OptToAny(this.httpProxy) }
+        if (property == "httpsProxy") { return OptToAny(this.httpsProxy) }
+        if (property == "socksProxy") { return OptToAny(this.socksProxy) }
+        if (property == "wsProxy") { return OptToAny(this.wsProxy) }
+        if (property == "wssProxy") { return OptToAny(this.wssProxy) }
+        if (property == "wsSocksProxy") { return OptToAny(this.wsSocksProxy) }
+        if (property == "myTrades") { return OptToAny(this.myTrades) }
+        if (property == "myLiquidations") { return OptToAny(this.myLiquidations) }
+        if (property == "baseCurrencies") { return OptToAny(this.baseCurrencies) }
+        if (property == "quoteCurrencies") { return OptToAny(this.quoteCurrencies) }
+        if (property == "enableRateLimit") { return this.enableRateLimit }
+        if (property == "isSandboxModeEnabled") { return this.isSandboxModeEnabled }
+        if (property == "newUpdates") { return this.newUpdates }
+        if (property == "substituteCommonCurrencyCodes") { return this.substituteCommonCurrencyCodes }
+        if (property == "quoteJsonNumbers") { return this.quoteJsonNumbers }
+        if (property == "reduceFees") { return this.reduceFees }
+        if (property == "returnResponseHeaders") { return this.returnResponseHeaders }
+        if (property == "validateServerSsl") { return this.validateServerSsl }
+        if (property == "rollingWindowSize") { return this.rollingWindowSize }
+        if (property == "rateLimiterAlgorithm") { return this.rateLimiterAlgorithm }
+        if (property == "minFundingAddressLength") { return this.minFundingAddressLength }
+        if (property == "fetchHistoryCacheSize") { return this.fetchHistoryCacheSize }
+        if (property == "lastRestRequestTimestamp") { return this.lastRestRequestTimestamp }
+        if (property == "userAgents") { return this.userAgents }
+        if (property == "requiredCredentials") { return this.requiredCredentials }
+        if (property == "httpExceptions") { return this.httpExceptions }
+        if (property == "commonCurrencies") { return this.commonCurrencies }
+        if (property == "accountsById") { return OptToAny(this.accountsById) }
+        if (property == "clients") { return this.clients }
+        if (property == "streaming") { return this.streaming }
+        if (property == "urls") { return this.urls }
+        if (property == "status") { return this.status }
+        defaultValue
     }
 
     /** Field fold of a describe() result (see ensureDescribed). */
     private func applyFromDescribe(extended: Dict): Unit {
+        this.options = this.deepExtend(ArrayList<Any>([this.getDefaultOptions(), this.options]))
         this.id = this.safeString(extended, "id", this.id)
         this.apiKey = this.safeString(extended, "apiKey", this.apiKey)
         this.secret = this.safeString(extended, "secret", this.secret)
@@ -214,24 +309,26 @@ public open class Exchange {
         this.paddingMode = this.safeInteger(extended, "paddingMode", None)
         if (this.paddingMode == Some(Int64(0))) { this.paddingMode = Some(NO_PADDING) }
         if (this.paddingMode == Some(Int64(1))) { this.paddingMode = Some(PAD_WITH_ZERO) }
-        this.rateLimit = this.safeInteger(extended, "rateLimit", None)
+        this.rateLimit = this.safeNumber(extended, "rateLimit", None)
         this.timeout = this.safeInteger(extended, "timeout", None)
         this.newUpdates = this.safeBool(extended, "newUpdates", this.newUpdates)
         this.alias = this.safeBool(extended, "alias", this.alias)
+        this.certified = this.safeBool(extended, "certified", this.certified)
+        this.pro = this.safeBool(extended, "pro", this.pro)
         this.enableRateLimit = this.safeBool(extended, "enableRateLimit", this.enableRateLimit)
         this.ruleLimiterConfig(extended)
-        let dictKeys = ArrayList<String>(["options", "exceptions", "httpExceptions", "timeframes", "userAgents", "headers", "urls", "has", "features", "limits", "fees", "balance", "currencies", "commonCurrencies", "requiredCredentials", "streaming"])
+        let dictKeys = ArrayList<String>(["options", "exceptions", "httpExceptions", "timeframes", "userAgents", "headers", "urls", "has", "features", "limits", "fees", "balance", "currencies", "commonCurrencies", "requiredCredentials", "streaming", "status", "api"])
         for (key in dictKeys) {
             if (let Some(v) <- (extended.jsGet(key) as Dict)) {
-                if (key == "options") { this.options = v }
-                if (key == "exceptions") { this.exceptions = v }
+                if (key == "options") { this.options = this.deepExtend(ArrayList<Any>([this.getDefaultOptions(), v])) }
+                if (key == "exceptions") { this.exceptions = Some(v) }
                 if (key == "httpExceptions") { this.httpExceptions = v }
-                if (key == "timeframes") { this.timeframes = v }
+                if (key == "timeframes") { this.timeframes = Some(v) }
                 if (key == "userAgents") { this.userAgents = this.deepExtend(ArrayList<Any>([this.userAgents, v])) }
                 if (key == "headers") { this.headers = this.deepExtend(ArrayList<Any>([this.headers, v])) }
                 if (key == "urls") { this.urls = v }
                 if (key == "has") { this.has = v }
-                if (key == "features") { this.features = v }
+                if (key == "features") { this.features = Some(v) }
                 if (key == "limits") { this.limits = v }
                 if (key == "fees") { this.fees = v }
                 if (key == "balance") { this.balance = v }
@@ -239,6 +336,8 @@ public open class Exchange {
                 if (key == "commonCurrencies") { this.commonCurrencies = v }
                 if (key == "requiredCredentials") { this.requiredCredentials = v }
                 if (key == "streaming") { this.streaming = v }
+                if (key == "status") { this.status = v }
+                if (key == "api") { this.api = v }
             }
         }
     }
@@ -305,7 +404,7 @@ public open class Exchange {
             ("name", if (let Some(nm) <- this.name) { nm } else { NULL }),
             ("countries", NULL),
             ("enableRateLimit", this.enableRateLimit),
-            ("rateLimit", Int64(2000)),
+            ("rateLimit", Float64(2000.0)),
             ("rateLimiterAlgorithm", this.rateLimiterAlgorithm),
             ("timeout", Int64(10000)),
             ("certified", false),
@@ -334,6 +433,8 @@ public open class Exchange {
                 ("504", "RequestTimeout"), ("401", "AuthenticationError"), ("407", "AuthenticationError"),
                 ("511", "AuthenticationError")])),
             ("commonCurrencies", Dict([("XBT", "BTC"), ("BCHSV", "BSV")])),
+            ("status", Dict([("status", "ok"), ("updated", NULL), ("eta", NULL), ("url", NULL), ("info", NULL)])),
+            ("urls", Dict([("logo", NULL), ("api", NULL), ("test", NULL), ("www", NULL), ("doc", NULL), ("api_management", NULL), ("fees", NULL), ("referral", NULL)])),
             ("precisionMode", TICK_SIZE),
             ("paddingMode", NO_PADDING),
             ("limits", Dict([
@@ -523,6 +624,41 @@ public open class Exchange {
     /** encode: TS `utf8.decode` in functions.crypto returns the UTF-8 bytes of the string. */
     public open func encode(s: String): Array<Byte> {
         s.toArray()
+    }
+
+    /** decode: inverse of encode (UTF-8 string from binary). */
+    public open func decode(binary: Any): String {
+        this.binaryToString(binary)
+    }
+
+    /** stringToBinary: UTF-8 bytes of a string (TS stringToBinary = encode). */
+    public open func stringToBinary(content: String): Array<Byte> {
+        this.encode(content)
+    }
+
+    /** isBinaryMessage: binary payload test (Uint8Array/ArrayBuffer on TS, Array<Byte> here). */
+    public open func isBinaryMessage(msg: Any): Bool {
+        msg is Array<Byte>
+    }
+
+    /** numberToBE: big-endian byte representation padded to `padding` bytes (TS numberToBytesBE). */
+    public open func numberToBE(n: Float64, padding: Float64): Array<Byte> {
+        let pad = ToInt(padding)
+        if (pad <= 0) {
+            return Array<Byte>()
+        }
+        let targetLength = pad * 2
+        var hex = this.intToBase16(n)
+        if (hex.size % 2 == 1) {
+            hex = "0" + hex
+        }
+        while (hex.size < targetLength) {
+            hex = "0" + hex
+        }
+        if (hex.size > targetLength) {
+            hex = hex[hex.size - targetLength..hex.size]
+        }
+        this.base16ToBinary(hex)
     }
 
     // -----------------------------------------------------------------------
@@ -832,6 +968,7 @@ public open class Exchange {
 
     /** handleNetworkCodeAndParams: params['network'] split off, typed [Str, Dict]. */
     public open func handleNetworkCodeAndParams(params: Dict): (?String, Dict) {
+        this.ensureDescribed()
         let networkCode = this.safeString2(params, "network", "networkCode", None)
         var paramsOmitted = params
         if (networkCode.isSome()) {
@@ -1390,9 +1527,46 @@ public open class Exchange {
     }
 
     public open func iso8601(x: Any): ?String {
-        let n = Num(x)
-        if (n.isNaN()) { return None }
-        Some(Iso8601(ToInt(n)))
+        let maxMs: Int64 = 8640000000000000
+        var ts: ?Int64 = None
+        if (let Some(n) <- (x as Int64)) {
+            ts = Some(n)
+        } else if (let Some(f) <- (x as Float64)) {
+            if (!f.isNaN() && !f.isInf() && f >= 0.0 && f <= 8640000000000000.0) {
+                ts = Some(ToInt(f))
+            }
+        } else if (let Some(s) <- (x as String)) {
+            let bytes = s.toArray()
+            if (bytes.size > 0) {
+                var allDigits = true
+                for (b in bytes) {
+                    if (b < b'0' || b > b'9') {
+                        allDigits = false
+                        break
+                    }
+                }
+                if (allDigits) {
+                    var start = 0
+                    while (start < bytes.size - 1 && bytes[start] == b'0') {
+                        start += 1
+                    }
+                    let digits = if (start > 0) { s[start..s.size] } else { s }
+                    if (digits.size <= 16) {
+                        let value = Int64.parse(digits)
+                        if (value <= maxMs) {
+                            ts = Some(value)
+                        }
+                    }
+                }
+            }
+        }
+        if (let Some(v) <- ts) {
+            if (v < 0 || v > maxMs) {
+                return None
+            }
+            return Some(Iso8601(v))
+        }
+        None
     }
 
     public open func parseDate(x: Any): ?Int64 {
@@ -2471,11 +2645,11 @@ public open class Exchange {
 
     /** safeIntegerOmitZero: an integer read that answers undefined for a zero/empty value. */
     public open func safeIntegerOmitZero(o: Any, k: Any, _default: ?Int64): ?Int64 {
-        let n = this.safeNumberOmitZero(o, k, None)
-        if (let Some(v) <- n) {
-            return Some(ToInt(v))
-        }
-        _default
+        let defaultFloat: ?Float64 = if (let Some(d) <- _default) { Some(Float64(d)) } else { None }
+        let timestamp = this.safeInteger(o, k, defaultFloat)
+        if (timestamp.isNone()) { return None }
+        if (timestamp.getOrThrow() == 0) { return None }
+        timestamp
     }
 
     public open func parseADLRank(info: Dict, market: ?Dict): Dict {
@@ -3426,6 +3600,7 @@ public open class Exchange {
     /** handleMarketTypeAndParams: params['type'|'defaultType'] → market['type'] → default.
      * TS declares a single `[string, Dict]` return (a miss reads as "" — falsy either way). */
     public open func handleMarketTypeAndParams(methodName: String, market: ?Dict, params: Dict, defaultValue: ?String): (String, Dict) {
+        this.ensureDescribed()
         let inParams = this.safeString2(params, "defaultType", "type", None)
         if (let Some(t) <- inParams) {
             return (t, this.omit(params, ArrayList<String>(["defaultType", "type"])))
@@ -4283,6 +4458,7 @@ public open class Exchange {
     }
 
     public open func checkAddress(address: ?String, code: ?String, tag: ?String): ?String {
+        this.ensureDescribed()
         if (address.isNone()) {
             throw InvalidAddress("${this.id} address is undefined")
         }
@@ -4339,7 +4515,7 @@ public open class Exchange {
         this.ensureDescribed()
         let urls = this.urls
         if (enable) {
-            if (!urls.contains("test")) {
+            if (!urls.contains("test") || IsNull(urls.jsGet("test"))) {
                 throw NotSupported("${this.id} does not have a sandbox URL")
             }
             let apiValue = urls.jsGet("api")
@@ -4412,24 +4588,27 @@ public open class Exchange {
     }
 
     public open func sort(array: ArrayList<String>): ArrayList<String> {
-        // JS Array#sort default: lexicographic ascending (in place)
-        let n = array.size
+        // TS `sort` copies the input (`array.slice()`), sorts the copy lexicographically and
+        // returns it: the caller's array must stay untouched.
+        let copy = ArrayList<String>()
+        for (item in array) { copy.add(item) }
+        let n = copy.size
         var i = 1
         while (i < n) {
-            let cur = array[i]
+            let cur = copy[i]
             var j = i - 1
             while (j >= 0) {
-                if (array[j] > cur) {
-                    array[j + 1] = array[j]
+                if (copy[j] > cur) {
+                    copy[j + 1] = copy[j]
                     j -= 1
                 } else {
                     break
                 }
             }
-            array[j + 1] = cur
+            copy[j + 1] = cur
             i += 1
         }
-        array
+        copy
     }
 
     public open func parseToInt(x: Any): Float64 {
@@ -4462,9 +4641,9 @@ public open class Exchange {
         let nowMs = Now()
         let v1 = (nowMs ^ (uuidCounter * 0x9E3779B1))
         let v2 = ((nowMs / 0x10000) ^ (uuidCounter * 0x85EBCA6B))
-        let hex = HexOf(v1, 16)
-        let hex2 = HexOf(v2, 16)
-        "${hex[0..8]}-${hex[8..12]}-4${hex[12..15]}${hex2[0]}-8${hex2[1..4]}-${hex2[4..12]}${hex[15..16]}"
+        let raw = HexOf(v1, 16) + HexOf(v2, 16)
+        // 8-4-4-4-12 layout with version 4 and variant 8, like the TS uuid template.
+        raw[0..8] + "-" + raw[8..12] + "-4" + raw[13..16] + "-8" + raw[17..20] + "-" + raw[20..32]
     }
 
     public open func priceToPrecision(symbol: ?String, price: Any): ?String {
@@ -5308,6 +5487,7 @@ public open class Exchange {
 
     /** handleHttpStatusCode: maps a status code onto the typed error in `httpExceptions`. */
     public open func handleHttpStatusCode(code: Int64, reason: String, url: String, method: String, body: String): Unit {
+        this.ensureDescribed()
         let codeAsString = code.toString()
         if (this.httpExceptions.contains(codeAsString)) {
             let errorClass = AnyToStr(this.httpExceptions.jsGet(codeAsString))
@@ -5326,7 +5506,7 @@ public open class Exchange {
     private var throttlerAlgorithm: String = ""
 
     private func resolveThrottler(): Throttler {
-        let currentRateLimit = Float64(this.rateLimit ?? Int64(2000))
+        let currentRateLimit = this.rateLimit ?? 2000.0
         var resolved: ?Throttler = None
         synchronized(this.throttlerLock) {
             var sameConfig = this.throttlerRateLimit == currentRateLimit
@@ -5351,7 +5531,7 @@ public open class Exchange {
 
     /** TS initRestRateLimiter: rebuilds the tokenBucket config and throttler. */
     public open func initRestRateLimiter(): Unit {
-        let rl = Float64(this.rateLimit ?? Int64(2000))
+        let rl = this.rateLimit ?? 2000.0
         let refillRate: Float64 = if (rl > 0.0) { 1.0 / rl } else { 9223372036854775807.0 }
         let useLeaky = (this.rollingWindowSize == 0.0) || (this.rateLimiterAlgorithm == "leakyBucket")
         let algorithm = if (useLeaky) { "leakyBucket" } else { "rollingWindow" }
@@ -5469,6 +5649,11 @@ public open class Exchange {
             let fetchParams = delayResult[1]
             var attempt: Int64 = 0
             while (true) {
+                var fetchData: Dict = Dict()
+                let cacheEnabled = this.fetchHistoryCacheSize > 0
+                if (cacheEnabled) {
+                    fetchData = Dict([("request", NULL), ("response", Dict([("body", NULL)])), ("error", NULL)])
+                }
                 var failed: ?Exception = None
                 let outcome: Any = try {
                     this.fetch2Once(path, api, method, fetchParams)
@@ -5477,6 +5662,10 @@ public open class Exchange {
                     NULL
                 }
                 if (let Some(err) <- failed) {
+                    if (cacheEnabled) {
+                        fetchData.add("error", err)
+                        this.addFetchCache(fetchData)
+                    }
                     if (err is OperationFailed && attempt < maxRetries) {
                         if (this.verbose) {
                             let nextAttempt = attempt + 1
@@ -5489,6 +5678,10 @@ public open class Exchange {
                         continue
                     }
                     throw err
+                }
+                if (cacheEnabled) {
+                    fetchData.add("response", Dict([("body", outcome)]))
+                    this.addFetchCache(fetchData)
                 }
                 return outcome
             }
@@ -6351,11 +6544,13 @@ public open class Exchange {
 
     public open func loadAccounts(reload: Bool, params: Dict): Future<ArrayList<Dict>> {
         return spawn {
-            if (reload || this.accounts.size == 0) {
-                this.accounts = this.fetchAccounts(params).get()
+            let current = this.accounts ?? ArrayList<Dict>()
+            if (reload || current.size == 0) {
+                this.accounts = Some(this.fetchAccounts(params).get())
             }
-            this.accountsById = this.indexBy(this.accounts, "id", Dict())
-            this.accounts
+            let result = this.accounts ?? ArrayList<Dict>()
+            this.accountsById = Some(this.indexBy(result, "id", Dict()))
+            result
         }
     }
 
@@ -6451,6 +6646,7 @@ public open class Exchange {
     }
 
     public open func handleOptionAndParams(params: Dict, methodName: String, optionName: String, defaultValue: Any): (Any, Dict) {
+        this.ensureDescribed()
         let defaultOptionName = "default" + this.capitalize(optionName)
         var value: Any = NULL
         if (params.contains(optionName)) {
@@ -7024,6 +7220,47 @@ public open class Exchange {
         HexToBytes(hex)
     }
 
+    /** getTempDir: system temporary directory with a trailing slash (TS io.ts getTempDir). */
+    public open func getTempDir(): ?String {
+        if (let Some(tmp) <- getVariable("TMPDIR")) {
+            if (tmp.size > 0) {
+                if (tmp.endsWith("/")) { return Some(tmp) }
+                return Some(tmp + "/")
+            }
+        }
+        Some("/tmp/")
+    }
+
+    private func ensureWhitelistedFilePath(filePath: String): Unit {
+        if (filePath.endsWith(".ccxtfile") || filePath.endsWith(".pem") || filePath.endsWith(".wasm")) {
+            return
+        }
+        throw ExchangeError("invalid file path: ${filePath}, allowed extensions are: ccxtfile | pem | wasm")
+    }
+
+    /** writeFile: synchronous whitelisted-extension file write (TS io.ts writeFile). */
+    public open func writeFile(path: String, data: String, encoding: ?String): Bool {
+        this.ensureWhitelistedFilePath(path)
+        try {
+            let f = File(path, OpenMode.Write)
+            f.write(data.toArray())
+            f.close()
+            return true
+        } catch (e: Exception) {
+            return false
+        }
+    }
+
+    /** existsFile: synchronous whitelisted-extension file existence check (TS io.ts existsFile). */
+    public open func existsFile(path: String): Bool {
+        this.ensureWhitelistedFilePath(path)
+        try {
+            return exists(path)
+        } catch (e: Exception) {
+            return false
+        }
+    }
+
     public open func readFile(path: String, encoding: ?String): Any {
         let bytes = File.readFrom(path)
         if (let Some(enc) <- encoding) {
@@ -7408,7 +7645,7 @@ public open class Exchange {
             // `this.setProperty (this, 'rateLimit', n)`: the exchange object's typed fields
             let key = AnyToStr(property)
             if (key == "rateLimit") {
-                this.rateLimit = Some(ToInt(Num(value)))
+                this.rateLimit = Some(Num(value))
             } else if (key == "apiKey") {
                 this.apiKey = AnyToStr(value)
             } else if (key == "secret") {
@@ -7971,14 +8208,16 @@ public open class Exchange {
     }
 
     public open func findTimeframe(timeframe: String, timeframes: ?Dict): ?String {
-        var resolved = this.timeframes
+        var resolved: ?Dict = this.timeframes
         if (let Some(tfs) <- timeframes) {
-            resolved = tfs
+            resolved = Some(tfs)
         }
-        for (key in resolved.keys()) {
-            let value = this.safeString(resolved, key, None)
-            if (value.isSome() && value.getOrThrow() == timeframe) {
-                return Some(key)
+        if (let Some(tfs) <- resolved) {
+            for (key in tfs.keys()) {
+                let value = this.safeString(tfs, key, None)
+                if (value.isSome() && value.getOrThrow() == timeframe) {
+                    return Some(key)
+                }
             }
         }
         None
@@ -8432,6 +8671,204 @@ public open class Exchange {
         }
         AnyToStr(binary)
     }
+
+    /** safeValue: raw prop read with a fallback (TS functions/type.ts safeValue). */
+    public open func safeValue(o: Any, k: Any, _default: Any): Any {
+        let v = SafeValue(o, k)
+        if (IsNull(v)) { return _default }
+        v
+    }
+
+    /** safeValue2: first defined value among two keys, else fallback (TS prop2). */
+    public open func safeValue2(o: Any, k1: Any, k2: Any, _default: Any): Any {
+        let first = SafeValue(o, k1)
+        if (!IsNull(first)) { return first }
+        let second = SafeValue(o, k2)
+        if (!IsNull(second)) { return second }
+        _default
+    }
+
+    /** safeValueN: first defined value among a key list, else fallback. */
+    public open func safeValueN(o: Any, keys: ArrayList<Any>, _default: Any): Any {
+        if (IsNull(o)) { return _default }
+        for (i in 0..keys.size) {
+            let v = SafeValue(o, keys[i])
+            if (!IsNull(v)) { return v }
+        }
+        _default
+    }
+
+    /** safeIntegerProductN: first present key, truncated to an integer after multiplying by factor. */
+    public open func safeIntegerProductN(o: Any, keys: ArrayList<Any>, factor: Float64, _default: ?Int64): ?Int64 {
+        if (IsNull(o)) { return _default }
+        for (i in 0..keys.size) {
+            let v = SafeValue(o, keys[i])
+            if (IsNull(v) || v is Option<Any>) { continue }
+            let n = Num(v)
+            if (n.isNaN()) { return _default }
+            return Some(ToInt(n * factor))
+        }
+        _default
+    }
+
+    /** unique: order-preserving deduplication (TS functions/generic.ts unique). */
+    public open func unique(x: Any): ArrayList<Any> {
+        let out = ArrayList<Any>()
+        if (let Some(list) <- (x as ArrayList<Any>)) {
+            for (item in list) {
+                if (!this.inArray(item, out)) { out.add(item) }
+            }
+        } else if (let Some(list) <- (x as ArrayList<String>)) {
+            for (item in list) {
+                if (!this.inArray(item, out)) { out.add(item) }
+            }
+        } else if (let Some(list) <- (x as ArrayList<Int64>)) {
+            for (item in list) {
+                if (!this.inArray(item, out)) { out.add(item) }
+            }
+        } else if (let Some(list) <- (x as ArrayList<Float64>)) {
+            for (item in list) {
+                if (!this.inArray(item, out)) { out.add(item) }
+            }
+        }
+        out
+    }
+
+    /** getFetchCache: the requests recorded when options.fetchHistoryCacheSize > 0. */
+    public open func getFetchCache(): ArrayList<Dict> {
+        this.fetchHistoryCache
+    }
+
+    /** addFetchCache: bounded push of a {request,response,error} record (TS addFetchCache). */
+    public open func addFetchCache(data: Dict): Unit {
+        if (this.fetchHistoryCacheSize <= 0) { return }
+        if (Int64(this.fetchHistoryCache.size) >= this.fetchHistoryCacheSize) {
+            this.fetchHistoryCache.remove(at: 0)
+        }
+        this.fetchHistoryCache.add(data)
+    }
+
+    /** setMarketsFromExchange: share loaded market tables between equal-id exchanges (TS base). */
+    public open func setMarketsFromExchange(sourceExchange: Exchange): Exchange {
+        if (this.id != sourceExchange.id) {
+            throw ArgumentsRequired("${this.id} shareMarkets() can only share markets with exchanges of the same type (got ${sourceExchange.id})")
+        }
+        if (sourceExchange.markets.isNone()) {
+            throw ExchangeError("setMarketsFromExchange() source exchange must have loaded markets first. Can call by using loadMarkets function")
+        }
+        this.markets = sourceExchange.markets
+        this.markets_by_id = sourceExchange.markets_by_id
+        this.symbols = sourceExchange.symbols
+        this.ids = sourceExchange.ids
+        this.currencies = sourceExchange.currencies
+        this.currencies_by_id = sourceExchange.currencies_by_id
+        this.baseCurrencies = sourceExchange.baseCurrencies
+        this.quoteCurrencies = sourceExchange.quoteCurrencies
+        this.codes = sourceExchange.codes
+        let sourceOptions = sourceExchange.options
+        let sourceExchangeHelpers = this.safeList(sourceOptions, "marketHelperProps", ArrayList<Any>())
+        for (i in 0..sourceExchangeHelpers.size) {
+            let helper = this.safeString(sourceExchangeHelpers, i, "")
+            if (!IsNull(RawValue(sourceOptions, helper))) {
+                this.options.add(helper, sourceOptions.jsGet(helper))
+            }
+        }
+        this
+    }
+
+    /** roundTimeframe: round a timestamp down/up to the given timeframe boundary (TS misc.ts). */
+    public open func roundTimeframe(timeframe: String, timestamp: Float64, direction: Float64): Float64 {
+        let ts = ToInt(timestamp)
+        let dir = ToInt(direction)
+        let amount = ParseFloat(timeframe[0..timeframe.size - 1])
+        let unit = timeframe.charAt(timeframe.size - 1)
+        if (((unit == "w") || (unit == "M") || (unit == "y")) && (amount >= 1.0) && (Float64(ToInt(amount)) == amount)) {
+            let amt = ToInt(amount)
+            let days = FloorDiv(ts, 86400000)
+            let civil = CivilFromDays(days)
+            let year = civil[0]
+            let month0 = civil[1]
+            var rounded: Int64 = 0
+            if (unit == "w") {
+                let dayOfWeek = FloorMod(days + 4, 7) // JS getUTCDay(): 0=Sunday
+                let daysSinceMonday = FloorMod(dayOfWeek + 6, 7)
+                let monday = days - daysSinceMonday
+                let epochMonday = Int64(4) // 1970-01-05 = day 4
+                let weeksSinceEpochMonday = FloorDiv(monday - epochMonday, 7)
+                let roundedWeeks = FloorDiv(weeksSinceEpochMonday, amt) * amt
+                rounded = (epochMonday + roundedWeeks * 7) * 86400000
+                if (dir == ROUND_UP) {
+                    rounded += amt * 7 * 86400000
+                }
+            } else if (unit == "M") {
+                let monthsSinceYearZero = year * 12 + month0
+                let roundedMonths = FloorDiv(monthsSinceYearZero, amt) * amt
+                let year2 = FloorDiv(roundedMonths, 12)
+                let month2 = FloorMod(roundedMonths, 12)
+                rounded = DaysFromCivil(year2, month2, 1) * 86400000
+                if (dir == ROUND_UP) {
+                    let normalized = NormalizeYearMonth(year2, month2 + amt)
+                    rounded = DaysFromCivil(normalized[0], normalized[1], 1) * 86400000
+                }
+            } else {
+                let year2 = FloorDiv(year, amt) * amt
+                rounded = DaysFromCivil(year2, 0, 1) * 86400000
+                if (dir == ROUND_UP) {
+                    rounded = DaysFromCivil(year2 + amt, 0, 1) * 86400000
+                }
+            }
+            return Float64(rounded)
+        }
+        let ms = this.parseTimeframe(timeframe) * 1000
+        let offset = ts % ms
+        var result = ts - offset
+        if (dir == ROUND_UP) { result += ms }
+        Float64(result)
+    }
+}
+
+/** floor division for positive divisor (JS Math.floor(a / b)). */
+func FloorDiv(a: Int64, b: Int64): Int64 {
+    if (a >= 0) { return a / b }
+    -((-a + b - 1) / b)
+}
+
+/** floor modulo for positive divisor (JS ((a % b) + b) % b). */
+func FloorMod(a: Int64, b: Int64): Int64 {
+    a - FloorDiv(a, b) * b
+}
+
+/** Days since 1970-01-01 -> (year, 0-based month, day-of-month) (Tokyo/Howard Hinnant civil). */
+func CivilFromDays(days: Int64): (Int64, Int64, Int64) {
+    let z = days + 719468
+    let era = FloorDiv(z, 146097)
+    let doe = z - era * 146097
+    let yoe = FloorDiv(doe - FloorDiv(doe, 1460) + FloorDiv(doe, 36524) - FloorDiv(doe, 146096), 365)
+    let doy = doe - (365 * yoe + FloorDiv(yoe, 4) - FloorDiv(yoe, 100))
+    let mp = FloorDiv(5 * doy + 2, 153)
+    let day = doy - FloorDiv(153 * mp + 2, 5) + 1
+    let month1 = if (mp < 10) { mp + 3 } else { mp - 9 }
+    let yearExact = yoe + era * 400
+    let year = if (month1 <= 2) { yearExact + 1 } else { yearExact }
+    (year, month1 - 1, day)
+}
+
+/** (year, 0-based month, day) -> days since 1970-01-01 (Howard Hinnant days_from_civil). */
+func DaysFromCivil(year: Int64, month0: Int64, day: Int64): Int64 {
+    let normalized = NormalizeYearMonth(year, month0)
+    let y = normalized[0]
+    let m = normalized[1] + 1 // 1..12
+    let yAdjusted = if (m <= 2) { y - 1 } else { y }
+    let era = FloorDiv(yAdjusted, 400)
+    let yoe = yAdjusted - era * 400
+    let mAdjusted = if (m > 2) { m - 3 } else { m + 9 }
+    let doy = FloorDiv(153 * mAdjusted + 2, 5) + day - 1
+    let doe = yoe * 365 + FloorDiv(yoe, 4) - FloorDiv(yoe, 100) + doy
+    era * 146097 + doe - 719468
+}
+
+func NormalizeYearMonth(year: Int64, month0: Int64): (Int64, Int64) {
+    (year + FloorDiv(month0, 12), FloorMod(month0, 12))
 }
 
 func WsDeepClone(x: Any): Any {

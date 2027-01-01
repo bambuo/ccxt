@@ -495,10 +495,10 @@ func TestCreateOfflineHarness(root: String, exchangeId: String): TestHarness {
     let exchange = harness.asExchange()
     exchange.ensureDescribed()
     if (let Some(c) <- (currencies as Dict)) { exchange.currencies = c }
-    exchange.accounts = ArrayList<Dict>([
+    exchange.accounts = Some(ArrayList<Dict>([
         Dict([("id", "myAccount"), ("code", "USDT")]),
         Dict([("id", "myAccount"), ("code", "USDC")])
-    ])
+    ]))
     harness
 }
 
@@ -517,7 +517,7 @@ func TestApplyAuth(exchange: Exchange, data: Dict, withAccounts: Bool): Unit {
             for (row in accounts) {
                 if (let Some(d) <- (row as Dict)) { converted.add(d) }
             }
-            exchange.accounts = converted
+            exchange.accounts = Some(converted)
         }
     }
 }
@@ -1453,11 +1453,13 @@ func TestRunUnifiedTests(exchangeId: String, symbolOverride: ?String, root: Stri
     f = TestRunLiveMethod(harness, "fetchTrades", tradesArgs, symbol, "", None, Some(tradeLimit))
     failures += f
     var timeframe = ""
-    if (exchange.timeframes.contains("1m")) {
-        timeframe = "1m"
-    } else {
-        let timeframeKeys = exchange.timeframes.keys()
-        if (timeframeKeys.size > 0) { timeframe = timeframeKeys[0] }
+    if (let Some(timeframes) <- exchange.timeframes) {
+        if (timeframes.contains("1m")) {
+            timeframe = "1m"
+        } else {
+            let timeframeKeys = timeframes.keys()
+            if (timeframeKeys.size > 0) { timeframe = timeframeKeys[0] }
+        }
     }
     if (timeframe.size == 0) {
         println("[INFO] TESTING  ${exchange.id} fetchOHLCV")

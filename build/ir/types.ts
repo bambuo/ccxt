@@ -293,6 +293,8 @@ export interface IRCalleeParamInfo {
     isOptional: boolean;
     isRest: boolean;
     hasDefault: boolean;
+    /** Optional because a declaration carries `= undefined` or `?:`, with no real default. */
+    undefinedDefault?: boolean;
 }
 
 export interface IRResolvedSig {

@@ -934,7 +934,13 @@ class SourceLowerer {
         if (cached !== undefined) {
             return cached;
         }
-        const params: IRCalleeParamInfo[] = sig.getParameters().map((pSym) => {
+        const decl = sig.getDeclaration() as any;
+        // A call to an overloaded method may resolve to a signature whose declaration is one
+        // overload (e.g. the required-default overload) while the implementation carries the
+        // `= undefined` default. Any declaration's optional/default marker counts.
+        const ownerSymbol = decl?.symbol;
+        const allDecls: any[] = (typeof ownerSymbol?.getDeclarations === 'function' ? ownerSymbol.getDeclarations() : []) ?? (decl ? [decl] : []);
+        const params: IRCalleeParamInfo[] = sig.getParameters().map((pSym, paramIndex) => {
             const pDecl = pSym.valueDeclaration as ts.ParameterDeclaration | undefined;
             let pType: IRType;
             let rawTypeName: string | undefined;
@@ -945,16 +951,23 @@ class SourceLowerer {
             } else {
                 pType = this.convertTsTypeRoot(this.checker.getTypeOfSymbolAtLocation(pSym, locNode));
             }
+            const siblingParams = allDecls.map((d) => d?.parameters?.[paramIndex]).filter((x) => x !== undefined);
+            const anyOptional = siblingParams.some((pp) => Boolean(pp.questionToken || pp.initializer || (pp.name && (pp.name as any).optional)));
+            const isUndefinedInit = (init: any): boolean => init !== undefined && ts.isIdentifier(init) && init.text === 'undefined';
+            const anyNonUndefinedDefault = siblingParams.some((pp) => pp.initializer !== undefined && !isUndefinedInit(pp.initializer));
+            const hasRealDefault = (pDecl?.initializer !== undefined && !isUndefinedInit(pDecl.initializer)) || anyNonUndefinedDefault;
             return {
                 name: pSym.name,
                 type: pType,
                 ...(rawTypeName ? { rawTypeName } : {}),
-                isOptional: Boolean(pDecl?.questionToken || pDecl?.initializer || (pSym.flags & ts.SymbolFlags.Optional)),
+                isOptional: Boolean(pDecl?.questionToken || pDecl?.initializer || (pSym.flags & ts.SymbolFlags.Optional) || anyOptional),
                 isRest: Boolean(pDecl?.dotDotDotToken),
-                hasDefault: Boolean(pDecl?.initializer),
+                // `= undefined` needs no table lookup: the printer renders an omitted optional as
+                // None/NULL, which is exactly undefined. Only real non-undefined defaults do.
+                hasDefault: hasRealDefault,
+                ...(anyOptional && !hasRealDefault ? { undefinedDefault: true } : {}),
             };
         });
-        const decl = sig.getDeclaration() as any;
         const retTs = this.checker.getReturnTypeOfSignature(sig);
         const rawReturnType = this.convertTsTypeRoot(retTs);
         let returnType: IRType;
@@ -3595,12 +3608,20 @@ class SourceLowerer {
 
     private lowerNewExpression(node: any, env: FlowEnv, span: IRSourceSpan): IRExpr {
         const isSimpleIdent = node.expression.kind === SyntaxKind.Identifier;
+        // Base tests instantiate the base exchange as `new ccxt.Exchange (...)`. Resolve that
+        // namespace-qualified form to the plain class constructor so test modules print directly.
+        const ccxtQualified = node.expression.kind === SyntaxKind.PropertyAccessExpression
+            && node.expression.expression.kind === SyntaxKind.Identifier
+            && node.expression.expression.text === 'ccxt'
+            && node.expression.name !== undefined;
         const className: string = isSimpleIdent
             ? node.expression.text
-            : this.text.slice(this.tokenStart(node.expression), node.expression.end).trim();
+            : ccxtQualified
+                ? node.expression.name.text
+                : this.text.slice(this.tokenStart(node.expression), node.expression.end).trim();
         const isLocalCtor = isSimpleIdent
             && (env.has(className) || this.declaredTypes.has(className) || this.isLocalSymbol(node.expression));
-        const isDynamicTarget = !isSimpleIdent || isLocalCtor;
+        const isDynamicTarget = (!isSimpleIdent && !ccxtQualified) || isLocalCtor;
         const targetExpr: IRExpr | undefined = isDynamicTarget
             ? this.lowerExpr(node.expression, env)
             : undefined;

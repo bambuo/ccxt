@@ -56,9 +56,11 @@ const STRING_LIST: IRType = { kind: 'array', elem: { kind: 'string' } };
  */
 export const CANGJIE_BASE_PROPERTIES: Readonly<Record<string, IRType>> = {
     // dictionaries
-    options: DICT, exceptions: DICT, httpExceptions: DICT, timeframes: DICT, userAgents: DICT,
+    options: DICT, exceptions: NULLABLE_DICT, httpExceptions: DICT, timeframes: NULLABLE_DICT, userAgents: DICT,
     headers: DICT,
-    urls: DICT, has: DICT, features: DICT, limits: DICT, fees: DICT, balance: DICT,
+    urls: DICT, has: DICT, features: NULLABLE_DICT, limits: DICT, fees: DICT, balance: DICT,
+    api: { kind: 'any' }, precision: { kind: 'any' },
+    accounts: { kind: 'nullable', inner: { kind: 'array', elem: DICT } },
     currencies: DICT, proxyDictionaries: DICT, clients: DICT, streaming: DICT,
     markets: NULLABLE_DICT, markets_by_id: NULLABLE_DICT,
     currencies_by_id: NULLABLE_DICT, baseCurrencies: NULLABLE_DICT, quoteCurrencies: NULLABLE_DICT,
@@ -71,7 +73,7 @@ export const CANGJIE_BASE_PROPERTIES: Readonly<Record<string, IRType>> = {
     name: nullable('string'), version: nullable('string'), hostname: nullable('string'),
     last_http_response: nullable('string'),
     // numbers & flags
-    precisionMode: nullable('int'), paddingMode: nullable('int'), rateLimit: nullable('int'),
+    precisionMode: nullable('int'), paddingMode: nullable('int'), rateLimit: nullable('float'),
     timeout: nullable('int'),
     symbols: STRING_LIST, codes: { kind: 'nullable', inner: STRING_LIST }, ids: { kind: 'nullable', inner: STRING_LIST },
     newUpdates: { kind: 'bool' }, alias: { kind: 'bool' }, sandbox: { kind: 'bool' },

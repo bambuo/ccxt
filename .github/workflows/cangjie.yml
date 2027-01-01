@@ -205,6 +205,10 @@ jobs:
       - name: Cangjie runtime selftest
         run: bash cangjie/scripts/selftest.sh
 
+      - name: Cangjie official base tests
+        timeout-minutes: 15
+        run: npm run test-base-rest-cangjie
+
       - name: Cangjie static request/response fixture tests
         timeout-minutes: 35
         run: |

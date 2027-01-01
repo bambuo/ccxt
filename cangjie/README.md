@@ -16,15 +16,17 @@ compiled and run by `scripts/selftest.sh`.
 | `src/exchange_base.cj` | hand-written `Exchange` base: HTTP/signing, markets, pagination, WS client/watch helpers |
 | `src/ws_*.cj` | hand-written WS runtime: `FutureInterface`, libcurl `WsConnection`, `Client`/`WsClient`, `SyncDict`, caches, `WsOrderBook` |
 | `src/mexc_proto.cj` | hand-written MEXC PushDataV3ApiWrapper protobuf decoder for binary WS frames |
-| `tests/test_runner.cj` | hand-written test runner: static request/response/WS frame fixtures, live public unified-method tests, `--idTests`, and base-test wrapper |
+| `tests/test_runner.cj` | hand-written test runner: static request/response/WS frame fixtures, live public unified-method tests, `--idTests` |
+| `tests/base_test_support.cj` | hand-written support for the transpiled official base tests (`assert`, `testSharedMethods.assertDeepEqual`/`exchangeProp`) |
+| `tests/base_test_manual.cj` | hand-written equivalents of non-transpilable base tests (`testCryptography`: hash/hmac/ecdsa/jwt/crc32; portable parts of `testLanguageSpecific`) |
 | `scripts/runtime-files.txt` | canonical list of the 27 hand-written runtime sources compiled into every exchange (single source of truth; `selftest.cj` is separate) |
 | `scripts/env.sh` | shared toolchain resolution (`CJC`, `CANGJIE_HOME`, version check, macOS `SDKROOT`, runtime library paths) |
 | `scripts/selftest.sh` | compile + run the offline runtime selftest |
-| `scripts/test-runner.sh` | generate dispatch + compile + run one exchange (request/response/WS fixtures, live unified, idTests, baseTests) |
+| `scripts/test-runner.sh` | generate dispatch + compile + run one exchange (request/response/WS fixtures, live unified, idTests); `--baseTests` runs the runtime selftest and the official base tests (`build/cangjieBaseTests.ts`) |
 | `scripts/test-offline.sh` | static request/response/WS fixture tests for a curated default set or `all` (every exchange with a static fixture) |
 | `scripts/build-exchange.sh` | compile one exchange's REST chain (+ Pro closure) to a static library |
 | `scripts/build-all.sh` | compile every generated REST + Pro exchange in parallel |
-| `target/` | gitignored build output (`target/ci`, `target/tests`) |
+| `target/` | gitignored build output (`target/ci`, `target/tests`, `target/base_tests`) |
 
 ## Transpiling
 
@@ -102,7 +104,9 @@ node run-tests --cangjie kraken BTC/USDT
 bash cangjie/scripts/test-runner.sh --idTests
 npm run id-tests-cangjie
 node run-tests --cangjie bit2me --idTests
-# Offline base tests entry (delegates to the runtime selftest):
+# Offline base tests: runtime selftest + the official ts/src/test/base suite (68 tests:
+# 66 transpiled by build/cangjieBaseTests.ts per tests.init.ts + hand-written testCryptography
+# and portable pieces of testLanguageSpecific; needs npx/tsx and node_modules to transpile):
 bash cangjie/scripts/test-runner.sh --baseTests
 npm run test-base-rest-cangjie
 
@@ -130,6 +134,16 @@ directory for any script), `CJ_TEST_OUT` (dispatch/binaries for `test-runner.sh`
 - Offline selftest covers Dict/precise/JSON, crypto vectors (SHA/HMAC/Keccak/Ed25519/secp256k1/
   P-256/RSA/JWT/msgpack/AES/PBKDF2), Starknet/dYdX protobuf encoders, WS URL guards, caches,
   `WsOrderBook`, `SyncDict`, long-integer JSON quoting and the MEXC binary protobuf decoder.
+- Official base tests (`npm run test-base-rest-cangjie`): the runtime selftest plus the
+  `ts/src/test/base` suite enabled by `tests.init.ts` (all 68 entries; 66 are auto-transpiled by
+  `build/cangjieBaseTests.ts` into `cangjie/target/base_tests/gen/`, `test.cryptography` has a
+  hand-written Cangjie equivalent in `cangjie/tests/base_test_manual.cj`; the Node/prototype
+  specific `language_specific/test.languageSpecific` suite has a hand-written Cangjie
+  counterpart covering its portable assertions — safeBalance, precisionFromString zero
+  handling, wrong-typed bool option throwing — while reflection/local-server subtests do not
+  apply). The transpiled tests run against
+  `cangjie/tests/base_test_support.cj` (`assert` + `testSharedMethods.assertDeepEqual`/
+  `exchangeProp`); all 68 tests pass locally.
 - Static fixture runner reads the official `ts/src/test/static/{request,response}/<ex>.json` +
   `markets/<ex>.json` + `currencies/<ex>.json`, builds a per-exchange typed dispatcher with
   `build/cangjieTestDispatch.ts`, mocks `fetch` for response fixtures, compares URL/body/parsed
@@ -185,7 +199,8 @@ Runs on `ubuntu-latest` on push/PR to `main`/`master` and `workflow_dispatch`. S
    (with a smoke set `bequant coincheck binance okx bybit mexc` when no exchange changed, because
    generated sources are gitignored and absent from a fresh checkout).
 5. `npm run test-cangjie`, `npm run pre-transpile-cj`, REST + Pro transpile,
-   `bash cangjie/scripts/selftest.sh`, static request/response fixtures
+   `bash cangjie/scripts/selftest.sh`, `npm run test-base-rest-cangjie` (68 official base tests),
+   static request/response fixtures
    (`npx tsx build/cangjieTranspiler.ts --all` + `npm run test-cangjie-offline` with
    `CANGJIE_OFFLINE_EXCHANGES=all`, `CANGJIE_TEST_JOBS=4`; all 92 fixture exchanges),
    static WS frame fixtures (`npx tsx build/cangjieTranspiler.ts --pro --all` +
@@ -203,16 +218,19 @@ for static request/response fixtures, live public unified methods and `--idTests
 
 ### Current test coverage / not yet covered
 
-- Covered offline: printer/IR unit tests, runtime selftest (+ `--baseTests` wrapper), all 92
-  official static request/response fixture exchanges (90 executed + apex/lighter skipped for
-  parity with the other non-WASM backends; 7,477 entries), all 52 static WS frame fixture
+- Covered offline: printer/IR unit tests, runtime selftest, all 68 official base tests
+  (66 transpiled + hand-written `testCryptography`/`testLanguageSpecific` portable checks),
+  all 92 official static request/response fixture exchanges (90 executed + apex/lighter skipped
+  for parity with the other non-WASM backends; 7,477 entries), all 52 static WS frame fixture
   exchanges (399 entries), brokerId (`--idTests`) for all 30 official brokerId exchanges, and
   per-exchange REST/Pro compile gates (184 generated REST+Pro static libraries compile with
-  `build-all.sh`); `.github/workflows/cangjie.yml` runs the full static request/response (all 92
-  fixture exchanges), full static WS (all 52), and full brokerId suites on every Cangjie run.
+  `build-all.sh`); `.github/workflows/cangjie.yml` runs the base tests, full static
+  request/response (all 92 fixture exchanges), full static WS (all 52), and full brokerId
+  suites on every Cangjie run.
 - Covered live (manual/smoke): public unified-method suite (`loadMarkets` + fetch* subset) on
   bitstamp, coinbase and kraken, plus the Cangjie Pro WS smoke exchanges listed above.
-- Not yet covered: the full `ts/src/test/base/**` suite beyond the runtime selftest and any
+- Not yet covered: the Node/prototype-only subtests of
+  `language_specific/test.languageSpecific` (JS reflection, local HTTP/TLS servers) and any
   automated live lane (live runs remain manual smoke tests).
 
 - Static WS fixtures use `Client.setupMockTransport()`: no socket is opened, outgoing frames are

@@ -182,6 +182,25 @@ public func DynCall(receiver: Any, method: String, args: ArrayList<Any>): Any {
             return NULL
         }
     }
+    if (let Some(ex) <- (receiver as Exchange)) {
+        if (method == "stringToBase64") { return ex.stringToBase64(DynArg(args, 0)) }
+        if (method == "base64ToBinary") { return ex.base64ToBinary(DynArg(args, 0)) }
+        if (method == "base16ToBinary") { return ex.base16ToBinary(DynArg(args, 0)) }
+        if (method == "binaryToBase64") { return ex.binaryToBase64(DynArg(args, 0)) }
+        if (method == "binaryToBase16") { return ex.binaryToBase16(DynArg(args, 0)) }
+        if (method == "binaryToBase58") { return ex.binaryToBase58(DynArg(args, 0)) }
+        if (method == "base58ToBinary") { return ex.base58ToBinary(AsStr(DynArg(args, 0))) }
+        if (method == "stringToBase16") { return ex.stringToBase16(DynArg(args, 0)) }
+        if (method == "safeString") {
+            if (args.size >= 3) {
+                return OptToAny(ex.safeString(DynArg(args, 0), DynArg(args, 1), DynOptStr(DynArg(args, 2))))
+            }
+            return OptToAny(ex.safeString(DynArg(args, 0), DynArg(args, 1), None))
+        }
+        if (method == "safeValue") {
+            return ex.safeValue(DynArg(args, 0), DynArg(args, 1), DynArg(args, 2))
+        }
+    }
     throw NotSupported("DynCall: unsupported method '${method}' on ${TypeOf(receiver)}")
 }
 

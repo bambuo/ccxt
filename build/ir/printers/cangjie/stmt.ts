@@ -390,13 +390,22 @@ function printStmtInner(ctx: CangjiePrintContext, stmt: IRStmt, level: number): 
             const binding = ctx.declareVarCj(stmt.name, r.cjType);
             return [`${ind}${keyword} ${binding.cjName}: ${r.cjType} = ${r.code}`];
         }
-        const forcedBigString = init.kind === 'methodCall' && init.receiver.kind === 'thisRef'
+        const forcedBigString = init.kind === 'methodCall'
             && (init.method === 'convertToBigInt' || init.method === 'modPow') && r.cjType === 'String';
         const effectiveDeclCj = forcedBigString ? 'String' : declCj;
         const binding = ctx.declareVar(stmt.name, declared, forcedBigString ? 'String' : undefined);
         if (forcedBigString) ctx.markForcedCjType(stmt.name, 'String');
         const value = r.isNullLiteral ? (isOptionCj(effectiveDeclCj) ? 'None' : RT.nullValue) : coerce(ctx, r, effectiveDeclCj);
-        return [`${ind}${keyword} ${binding.cjName}: ${effectiveDeclCj} = ${value}`];
+        const declLine = `${ind}${keyword} ${binding.cjName}: ${effectiveDeclCj} = ${value}`;
+        // The generated exchange classes keep describe() lazy (open constructors cannot call
+        // instance methods). TS base tests construct `new ccxt.Exchange(...)` and immediately read
+        // described fields, which the TS constructor has already folded: call ensureDescribed()
+        // right after construction in classless (test) modules.
+        if (ctx.mod.classes.length === 0 && init.kind === 'newExpr'
+            && (init.className === 'Exchange' || init.className === 'PredictionExchange' || init.restExchangeId !== undefined)) {
+            return [declLine, `${ind}${binding.cjName}.ensureDescribed()`];
+        }
+        return [declLine];
     }
 
     case 'arrayDestructure': {

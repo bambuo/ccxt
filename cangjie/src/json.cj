@@ -307,6 +307,69 @@ func jsonStringifyValue(value: Any, out: ArrayList<Byte>, includeNulls: Bool): U
         out.add(b']')
         return
     }
+    if (let Some(list) <- (value as ArrayList<Float64>)) {
+        out.add(b'[')
+        for (i in 0..list.size) {
+            if (i > 0) { out.add(b',') }
+            jsonStringifyValue(list[i], out, includeNulls)
+        }
+        out.add(b']')
+        return
+    }
+    if (let Some(list) <- (value as ArrayList<Int64>)) {
+        out.add(b'[')
+        for (i in 0..list.size) {
+            if (i > 0) { out.add(b',') }
+            jsonStringifyValue(list[i], out, includeNulls)
+        }
+        out.add(b']')
+        return
+    }
+    if (let Some(list) <- (value as ArrayList<String>)) {
+        out.add(b'[')
+        for (i in 0..list.size) {
+            if (i > 0) { out.add(b',') }
+            jsonStringifyValue(list[i], out, includeNulls)
+        }
+        out.add(b']')
+        return
+    }
+    if (let Some(list) <- (value as ArrayList<Bool>)) {
+        out.add(b'[')
+        for (i in 0..list.size) {
+            if (i > 0) { out.add(b',') }
+            jsonStringifyValue(list[i], out, includeNulls)
+        }
+        out.add(b']')
+        return
+    }
+    if (let Some(list) <- (value as ArrayList<Dict>)) {
+        out.add(b'[')
+        for (i in 0..list.size) {
+            if (i > 0) { out.add(b',') }
+            jsonStringifyValue(list[i], out, includeNulls)
+        }
+        out.add(b']')
+        return
+    }
+    if (let Some(list) <- (value as ArrayList<ArrayList<Float64>>)) {
+        out.add(b'[')
+        for (i in 0..list.size) {
+            if (i > 0) { out.add(b',') }
+            jsonStringifyValue(list[i], out, includeNulls)
+        }
+        out.add(b']')
+        return
+    }
+    if (let Some(list) <- (value as ArrayList<ArrayList<Dict>>)) {
+        out.add(b'[')
+        for (i in 0..list.size) {
+            if (i > 0) { out.add(b',') }
+            jsonStringifyValue(list[i], out, includeNulls)
+        }
+        out.add(b']')
+        return
+    }
     if (let Some(dict) <- (value as Dict)) {
         out.add(b'{')
         var first = true

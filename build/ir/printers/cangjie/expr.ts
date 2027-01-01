@@ -260,6 +260,7 @@ export function coerce(ctx: CangjiePrintContext, r: ExprResult, targetCj: string
     if (from === 'Float64' && targetCj === 'Int64') return `${RT.toInt}(${r.code})`;
     if (from === 'String' && targetCj === 'Int64') return `${RT.toInt}(${r.code})`;
     if (from === 'String' && targetCj === 'Float64') return `${RT.num}(${r.code})`;
+    if (targetCj === 'String' && (from === 'Int64' || from === 'Float64')) return `${RT.anyToStr}(${base(r.code, r)})`;
     // An `OrderBook` (or `WsOrderBook`) value coming out of a `Dict` slot: the runtime value is
     // usually a WsOrderBook already; plain dicts are converted on the fly.
     if ((targetCj === 'OrderBook' || targetCj === 'WsOrderBook') && (from === RT.dictType || from === ANY)) {
@@ -872,6 +873,9 @@ function omittedArg(ctx: CangjiePrintContext, sig: IRResolvedSig, method: string
     if (!p.hasDefault) return nullValueFor(target);
     const decl = ctx.resolveCalleeParams(sig.declaringClass, method, sig.params.length)?.[i];
     if (decl?.defaultValue === undefined) {
+        // An overloaded method's `second?: T` / `= undefined` declaration carries no real
+        // initializer; TS treats that omitted optional as undefined -> None / NULL.
+        if (p.undefinedDefault === true) return nullValueFor(target);
         throw new Error(`CangjiePrinter: missing default value for ${who}[${i}] (${p.name}); pass the callee's parameters through the printer's paramDefaults`);
     }
     // Earlier parameters as the caller supplied them (or as their own defaults fill them).
@@ -1189,7 +1193,14 @@ export function printExpr(ctx: CangjiePrintContext, e: IRExpr, hint?: IRType): E
         if (isOptionCj(t.cjType)) {
             return { code: `${base(t.code, t)}.getOrThrow().${cjIdent(e.prop)}`, cjType: cj, atomic: true };
         }
-        const readCj = t.cjType === 'Precise' && e.prop === 'decimals' ? 'Float64' : cj;
+        // An external `Exchange` variable (test helpers) reads the declared field type: TS flow
+        // narrowing may have made the IR property non-nullable, but the Cangjie field stays an
+        // Option and consumers must unwrap (e.g. `exchange.markets.keys()`).
+        let readCj = t.cjType === 'Precise' && e.prop === 'decimals' ? 'Float64' : cj;
+        if (t.cjType === 'Exchange' || t.cjType === 'PredictionExchange') {
+            const declared = ctx.declaredPropType(e.prop);
+            if (declared !== undefined) readCj = cjType(declared);
+        }
         return { code: `${base(t.code, t)}.${cjIdent(e.prop)}`, cjType: readCj, atomic: true };
     }
     case 'propSet': {

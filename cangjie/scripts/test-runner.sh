@@ -3,7 +3,7 @@
 # Usage:
 #   bash cangjie/scripts/test-runner.sh <exchange-id> [--request|--response|--idTests|--baseTests ...]
 #   bash cangjie/scripts/test-runner.sh --idTests            # default brokerId set
-#   bash cangjie/scripts/test-runner.sh --baseTests          # offline runtime selftest
+#   bash cangjie/scripts/test-runner.sh --baseTests          # offline runtime selftest + official base tests
 # With no --request/--response/--idTests flags the runner executes the live public
 # unified-method tests (loadMarkets/fetchCurrencies/fetchTicker/fetchTickers/fetchOrderBook/
 # fetchTrades/fetchOHLCV/fetchStatus/fetchTime). Called by `node run-tests --cangjie ...`.
@@ -48,6 +48,42 @@ if [ "$HAS_BASE" = true ]; then
     if ! bash "$SCRIPT_DIR/selftest.sh"; then
         echo "[TEST_FAILURE][CANGJIE] base REST tests failed."
         exit 1
+    fi
+    # Official base tests: transpile ts/src/test/base/test.*.ts (enabled by tests.init.ts) and
+    # run them together with the hand-written equivalents in cangjie/tests/base_test_manual.cj.
+    BASE_OUT="$CJ_REPO_ROOT/cangjie/target/base_tests"
+    if ! (cd "$CJ_REPO_ROOT" && npx tsx build/cangjieBaseTests.ts); then
+        echo "[TEST_FAILURE][CANGJIE] base REST tests failed."
+        exit 1
+    fi
+    BASE_SRCS=()
+    while IFS= read -r _cj_src; do
+        if [ -n "$_cj_src" ]; then
+            BASE_SRCS+=("$_cj_src")
+        fi
+    done < <(cj_runtime_sources)
+    for _cj_gen in "$BASE_OUT"/gen/*.cj; do
+        BASE_SRCS+=("$_cj_gen")
+    done
+    BASE_SRCS+=(
+        "$BASE_OUT/runner.cj"
+        "$CJ_REPO_ROOT/cangjie/tests/base_test_support.cj"
+        "$CJ_REPO_ROOT/cangjie/tests/base_test_manual.cj"
+    )
+    if ! "$CJC_BIN" "${BASE_SRCS[@]}" -o "$BASE_OUT/base_tests" -lcurl -Woff unused --error-count-limit all; then
+        echo "[TEST_FAILURE][CANGJIE] base REST tests failed."
+        exit 1
+    fi
+    set +e
+    "$BASE_OUT/base_tests" 2>"$BASE_OUT/base_tests.stderr"
+    BASE_STATUS=$?
+    set -e
+    if [ "$BASE_STATUS" -ne 0 ]; then
+        if [ -s "$BASE_OUT/base_tests.stderr" ]; then
+            cat "$BASE_OUT/base_tests.stderr" >&2
+        fi
+        echo "[TEST_FAILURE][CANGJIE] base REST tests failed."
+        exit "$BASE_STATUS"
     fi
     echo "base REST tests passed!"
     echo "[INFO][CANGJIE][TEST_SUCCESS] base REST tests passed."
