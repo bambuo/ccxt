@@ -58,12 +58,15 @@ Requirements: Cangjie SDK 1.2.1 (`cjc-version` in `cjpm.toml`; `cjpm build` is c
 `output-type = "static"`, `link-option = "-lcurl"`) and the libcurl development headers/library
 (`-lcurl`). On Ubuntu: `sudo apt-get install -y libcurl4-openssl-dev pkg-config`.
 
-`scripts/env.sh` resolves the compiler in this order: `$CJC` -> `cjc` on `PATH` ->
-`$CANGJIE_HOME/bin/cjc` -> `$HOME/Library/Cangjie/1.2.1/bin/cjc` or
-`$HOME/.cangjie/1.2.1/bin/cjc`; it checks the version against `cjpm.toml`, sets `SDKROOT` on macOS (needed to
-link system libraries such as libcurl), and exports `DYLD_FALLBACK_LIBRARY_PATH` / `LD_LIBRARY_PATH`
-so compiled executables find `libcangjie-runtime`. All scripts work from any directory, write
-only under their output dir, and propagate non-zero exit codes:
+`scripts/env.sh` resolves the compiler from the first candidate whose `--version` matches the
+`cjc-version` in `cjpm.toml` (currently 1.2.1) among, in order: `cjc` on `PATH` ->
+`$CANGJIE_HOME/bin/cjc` -> `$HOME/Library/Cangjie/<version>/bin/cjc` ->
+`$HOME/.cangjie/<version>/bin/cjc`; an explicit `$CJC` always wins (even with a mismatched
+version). It also aligns `CANGJIE_HOME` with the selected SDK so `cjc` cannot load another
+version's stdlib, sets `SDKROOT` on macOS (needed to link system libraries such as libcurl), and
+exports `DYLD_FALLBACK_LIBRARY_PATH` / `LD_LIBRARY_PATH` so compiled executables find
+`libcangjie-runtime`. All scripts work from any directory, write only under their output dir, and
+propagate non-zero exit codes:
 
 ```bash
 # Offline selftest: runtime list + src/selftest.cj -> ${CJ_OUT:-${TMPDIR:-/tmp}/ccxt-cangjie}/selftest

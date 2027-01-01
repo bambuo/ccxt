@@ -3,49 +3,16 @@
 # Source this file from bash: `. "$SCRIPT_DIR/env.sh"`
 #
 # Resolution order for the compiler:
-#   $CJC  ->  cjc on PATH  ->  $CANGJIE_HOME/bin/cjc,
-#           ->  $HOME/Library/Cangjie/1.2.1/bin/cjc, $HOME/.cangjie/1.2.1/bin/cjc
-# The version is checked against `cjc-version` in cangjie/cjpm.toml.
+#   $CJC  ->  the first of (cjc on PATH, $CANGJIE_HOME/bin/cjc,
+#             $HOME/Library/Cangjie/<cjc-version>/bin/cjc, $HOME/.cangjie/<cjc-version>/bin/cjc)
+#             whose `--version` matches `cjc-version` in cangjie/cjpm.toml (or the first existing
+#             one when none matches, which then fails the version check below).
+# An explicit `$CJC` is always honored, even with a mismatched version.
 
 CJ_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CJ_REPO_ROOT="$(cd "$CJ_SCRIPT_DIR/../.." && pwd)"
 CJ_SRC="$CJ_REPO_ROOT/cangjie/src"
 CJ_PKG_TOML="$CJ_REPO_ROOT/cangjie/cjpm.toml"
-
-_cj_find_cjc() {
-    if [ -n "${CJC:-}" ]; then
-        printf '%s' "$CJC"
-        return
-    fi
-    local on_path=""
-    on_path="$(command -v cjc 2>/dev/null || true)"
-    if [ -n "$on_path" ]; then
-        printf '%s' "$on_path"
-        return
-    fi
-    if [ -n "${CANGJIE_HOME:-}" ] && [ -x "$CANGJIE_HOME/bin/cjc" ]; then
-        printf '%s' "$CANGJIE_HOME/bin/cjc"
-        return
-    fi
-    if [ -n "${HOME:-}" ]; then
-        local candidate=""
-        for candidate in \
-            "$HOME/Library/Cangjie/1.2.1/bin/cjc" \
-            "$HOME/.cangjie/1.2.1/bin/cjc"; do
-            if [ -x "$candidate" ]; then
-                printf '%s' "$candidate"
-                return
-            fi
-        done
-    fi
-}
-
-CJC_BIN="$(_cj_find_cjc)"
-if [ -z "$CJC_BIN" ] || [ ! -x "$CJC_BIN" ]; then
-    echo "cangjie: cannot find cjc (set CJC=/path/to/cjc, add it to PATH, or install SDK 1.2.1)" >&2
-    exit 1
-fi
-export CJC_BIN
 
 CJ_EXPECTED_VERSION="1.2.1"
 if [ -f "$CJ_PKG_TOML" ]; then
@@ -54,6 +21,52 @@ if [ -f "$CJ_PKG_TOML" ]; then
         CJ_EXPECTED_VERSION="$_cj_parsed_version"
     fi
 fi
+
+_cj_cjc_matches() {
+    local bin="$1"
+    case "$("$bin" --version 2>&1 || true)" in
+        *"Cangjie Compiler: ${CJ_EXPECTED_VERSION}"*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+_cj_find_cjc() {
+    if [ -n "${CJC:-}" ]; then
+        printf '%s' "$CJC"
+        return
+    fi
+    local first=""
+    local candidate=""
+    local home="${HOME:-}"
+    local cj_home="${CANGJIE_HOME:-}"
+    for candidate in \
+        "$(command -v cjc 2>/dev/null || true)" \
+        "${cj_home:+$cj_home/bin/cjc}" \
+        "${home:+$home/Library/Cangjie/${CJ_EXPECTED_VERSION}/bin/cjc}" \
+        "${home:+$home/.cangjie/${CJ_EXPECTED_VERSION}/bin/cjc}"; do
+        if [ -z "$candidate" ] || [ ! -x "$candidate" ]; then
+            continue
+        fi
+        if [ -z "$first" ]; then
+            first="$candidate"
+        fi
+        if _cj_cjc_matches "$candidate"; then
+            printf '%s' "$candidate"
+            return
+        fi
+    done
+    if [ -n "$first" ]; then
+        printf '%s' "$first"
+    fi
+}
+
+CJC_BIN="$(_cj_find_cjc)"
+if [ -z "$CJC_BIN" ] || [ ! -x "$CJC_BIN" ]; then
+    echo "cangjie: cannot find cjc (set CJC=/path/to/cjc, add it to PATH, or install SDK ${CJ_EXPECTED_VERSION})" >&2
+    exit 1
+fi
+export CJC_BIN
+
 CJ_VERSION_OUTPUT="$("$CJC_BIN" --version 2>&1 || true)"
 case "$CJ_VERSION_OUTPUT" in
     *"Cangjie Compiler: ${CJ_EXPECTED_VERSION}"*) ;;
@@ -74,6 +87,12 @@ elif [ -n "${CANGJIE_HOME:-}" ] && [ -d "$CANGJIE_HOME" ]; then
     CJ_SDK_ROOT="$CANGJIE_HOME"
 fi
 export CJ_SDK_ROOT
+# cjc resolves the standard library and runtime through CANGJIE_HOME; align it with the selected
+# compiler so an SDK pinned elsewhere in the user's shell profile cannot feed another stdlib.
+if [ -n "$CJ_SDK_ROOT" ]; then
+    CANGJIE_HOME="$CJ_SDK_ROOT"
+    export CANGJIE_HOME
+fi
 
 # Find the platform-specific runtime library directory (e.g. darwin_aarch64_cjnative,
 # linux_x86_64_cjnative) without hard-coding the host architecture.
