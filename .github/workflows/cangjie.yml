@@ -35,7 +35,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     if: ${{ !startsWith(github.event.head_commit.message, 'Update changelog for') && !startsWith(github.event.head_commit.message, '[Automated changes]') && !contains(github.event.head_commit.message, 'Merge branch ''master'' of https://github.com/ccxt/ccxt') }}
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v6
         with:
@@ -245,7 +245,7 @@ jobs:
           npm run id-tests-cangjie
 
       - name: Compile Cangjie sources
-        timeout-minutes: 60
+        timeout-minutes: 75
         run: |
           set -euo pipefail
           full="${{ steps.scope.outputs.full }}"

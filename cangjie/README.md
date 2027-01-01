@@ -207,8 +207,8 @@ Runs on `ubuntu-latest` on push/PR to `main`/`master` and `workflow_dispatch`. S
    `npm run ws-tests-cangjie` with `CANGJIE_WS_EXCHANGES=all`; all 52 WS fixture exchanges),
    brokerId tests (`npx tsx build/cangjieTranspiler.ts $CANGJIE_ID_EXCHANGES` +
    `npm run id-tests-cangjie`; all 30 brokerId exchanges), then `build-all.sh` (full) or
-   `build-exchange.sh <id>` (scoped, `timeout-minutes: 60` for the compile step; job timeout
-   90 minutes).
+   `build-exchange.sh <id>` (scoped, `timeout-minutes: 75` for the compile step; job timeout
+   150 minutes; full runs can take ~105 minutes on a busy runner).
 6. Upload the `cangjie/` tree (excluding `target/` and `cjpm.lock`) as the `cangjie-files` artifact.
 7. Live public unified-method smoke: `node run-tests --cangjie coinbase kraken` (no credentials;
    transplies those two venues first so scoped runs also work).
