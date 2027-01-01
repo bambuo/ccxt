@@ -30,6 +30,7 @@ for arg in "$@"; do
 done
 
 HAS_BASE=false
+HAS_BASE_WS=false
 HAS_ID=false
 HAS_WS=false
 NEED_FIXTURES=false
@@ -37,11 +38,51 @@ if [ "${#RUN_ARGS[@]}" -gt 0 ]; then
     for arg in "${RUN_ARGS[@]}"; do
         case "$arg" in
             --baseTests|--baseTest) HAS_BASE=true ;;
+            --ws) HAS_BASE_WS=true ;;
             --idTests|--idTest) HAS_ID=true ;;
             --wsTests|--wsTest) HAS_WS=true ;;
             --request|--requestTests|--response|--responseTests) NEED_FIXTURES=true ;;
         esac
     done
+fi
+
+if [ "$HAS_BASE" = true ] && [ "$HAS_BASE_WS" = true ]; then
+    if ! bash "$SCRIPT_DIR/selftest.sh"; then
+        echo "[TEST_FAILURE][CANGJIE] base WS tests failed."
+        exit 1
+    fi
+    # Cangjie-native WS base suite: ArrayCache/ArrayCacheBy* semantics, WsOrderBook/Counted/Indexed
+    # operations, Client futures/resolve/reject/close/throttle/headers, URL guard and close cleanup.
+    BASE_WS_OUT="$CJ_REPO_ROOT/cangjie/target/base_ws_tests"
+    mkdir -p "$BASE_WS_OUT"
+    WS_BASE_SRCS=()
+    while IFS= read -r _cj_src; do
+        if [ -n "$_cj_src" ]; then
+            WS_BASE_SRCS+=("$_cj_src")
+        fi
+    done < <(cj_runtime_sources)
+    WS_BASE_SRCS+=(
+        "$CJ_REPO_ROOT/cangjie/tests/base_test_support.cj"
+        "$CJ_REPO_ROOT/cangjie/tests/base_ws_test_manual.cj"
+    )
+    if ! "$CJC_BIN" "${WS_BASE_SRCS[@]}" -o "$BASE_WS_OUT/base_ws_tests" -lcurl -Woff unused --error-count-limit all; then
+        echo "[TEST_FAILURE][CANGJIE] base WS tests failed."
+        exit 1
+    fi
+    set +e
+    "$BASE_WS_OUT/base_ws_tests" 2>"$BASE_WS_OUT/base_ws_tests.stderr"
+    WS_BASE_STATUS=$?
+    set -e
+    if [ "$WS_BASE_STATUS" -ne 0 ]; then
+        if [ -s "$BASE_WS_OUT/base_ws_tests.stderr" ]; then
+            cat "$BASE_WS_OUT/base_ws_tests.stderr" >&2
+        fi
+        echo "[TEST_FAILURE][CANGJIE] base WS tests failed."
+        exit "$WS_BASE_STATUS"
+    fi
+    echo "base WS tests passed!"
+    echo "[INFO][CANGJIE][TEST_SUCCESS] base WS tests passed."
+    exit 0
 fi
 
 if [ "$HAS_BASE" = true ]; then

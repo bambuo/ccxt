@@ -1572,7 +1572,8 @@ export function printExpr(ctx: CangjiePrintContext, e: IRExpr, hint?: IRType): E
         return { code: `${base(callee.code, callee)}(${args})`, cjType: cjType(e.type), atomic: true };
     }
     case 'newExpr': {
-        const name = e.restExchangeId !== undefined ? capitalizeCj(e.restExchangeId) : classRef(e.className);
+        const rawClassName = e.className.indexOf('ccxt.') === 0 ? e.className.slice('ccxt.'.length) : e.className;
+        const name = e.restExchangeId !== undefined ? capitalizeCj(e.restExchangeId) : classRef(rawClassName);
         let owner = '';
         if (e.targetExpr !== undefined) {
             const t = printExpr(ctx, e.targetExpr);

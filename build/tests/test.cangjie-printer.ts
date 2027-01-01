@@ -976,3 +976,17 @@ test('Cangjie instanceof on a class operand checks the bare operand, never `as A
     assert.ok(out.some((l) => l.includes('if (!((error) is OrderNotFoundError)) {')), out.join('\n'));
     assert.ok(!out.some((l) => /as Any\)\s*is\b/.test(l)), '`as Any` under `is` tests the Option wrapper');
 });
+
+test('Cangjie prints ccxt.Exchange construction while the IR keeps the qualified class name', () => {
+    // `new ccxt.Exchange (...)` in the official base tests used to lower as a dynamic target.
+    // It must stay non-dynamic (so Cangjie prints `Exchange(...)` + ensureDescribed) without
+    // rewriting className: Rust/Go/Java test printers recognize the literal `ccxt.Exchange`.
+    const source = "import * as ccxt from './ccxt.js';\nexport function testCtor (): any {\n    const exchange = new ccxt.Exchange ({ 'verbose': false });\n    return exchange;\n}\n";
+    const { sourceFile, checker } = createInMemoryIRProgram(source, 'ts/src/test/base/test.ctor.ts');
+    const mod = lowerSourceFile(sourceFile, checker, { strict: true });
+    assert.ok(JSON.stringify(mod).includes('"className":"ccxt.Exchange"'), 'IR keeps ccxt.Exchange');
+    const out = lines(new CangjiePrinter().printModule(mod));
+    assert.ok(out.some((l) => l.includes('Exchange(Dict(')), out.join('\n'));
+    assert.ok(out.some((l) => l.includes('.ensureDescribed()')), out.join('\n'));
+    assert.ok(!out.some((l) => l.includes('Ccxt.Exchange') || l.includes('ccxt.Exchange(')), out.join('\n'));
+});

@@ -19,14 +19,15 @@ compiled and run by `scripts/selftest.sh`.
 | `tests/test_runner.cj` | hand-written test runner: static request/response/WS frame fixtures, live public unified-method tests, `--idTests` |
 | `tests/base_test_support.cj` | hand-written support for the transpiled official base tests (`assert`, `testSharedMethods.assertDeepEqual`/`exchangeProp`) |
 | `tests/base_test_manual.cj` | hand-written equivalents of non-transpilable base tests (`testCryptography`: hash/hmac/ecdsa/jwt/crc32; portable parts of `testLanguageSpecific`) |
+| `tests/base_ws_test_manual.cj` | Cangjie-native WS base tests: `ArrayCache`/`ArrayCacheBy*` semantics, `WsOrderBook`/`CountedOrderBook`/`IndexedOrderBook`, `WsClient` futures/resolve/reject/rejectAll/close/onPong/throttle/connect-headers/options, WS URL guard, `Exchange.close` cleanup |
 | `scripts/runtime-files.txt` | canonical list of the 27 hand-written runtime sources compiled into every exchange (single source of truth; `selftest.cj` is separate) |
 | `scripts/env.sh` | shared toolchain resolution (`CJC`, `CANGJIE_HOME`, version check, macOS `SDKROOT`, runtime library paths) |
 | `scripts/selftest.sh` | compile + run the offline runtime selftest |
-| `scripts/test-runner.sh` | generate dispatch + compile + run one exchange (request/response/WS fixtures, live unified, idTests); `--baseTests` runs the runtime selftest and the official base tests (`build/cangjieBaseTests.ts`) |
+| `scripts/test-runner.sh` | generate dispatch + compile + run one exchange (request/response/WS fixtures, live unified, idTests); `--baseTests` runs the runtime selftest and the official REST base tests (`build/cangjieBaseTests.ts`); `--baseTests --ws` runs selftest + the native WS base suite (`tests/base_ws_test_manual.cj`) |
 | `scripts/test-offline.sh` | static request/response/WS fixture tests for a curated default set or `all` (every exchange with a static fixture) |
 | `scripts/build-exchange.sh` | compile one exchange's REST chain (+ Pro closure) to a static library |
 | `scripts/build-all.sh` | compile every generated REST + Pro exchange in parallel |
-| `target/` | gitignored build output (`target/ci`, `target/tests`, `target/base_tests`) |
+| `target/` | gitignored build output (`target/ci`, `target/tests`, `target/base_tests`, `target/base_ws_tests`) |
 
 ## Transpiling
 
@@ -109,6 +110,9 @@ node run-tests --cangjie bit2me --idTests
 # and portable pieces of testLanguageSpecific; needs npx/tsx and node_modules to transpile):
 bash cangjie/scripts/test-runner.sh --baseTests
 npm run test-base-rest-cangjie
+# Offline WS base tests: runtime selftest + Cangjie-native WS base suite (tests/base_ws_test_manual.cj):
+bash cangjie/scripts/test-runner.sh --baseTests --ws
+npm run test-base-ws-cangjie
 
 # Per-exchange staticlib (REST inheritance chain, plus <id>_pro.a when src/<id>_pro.cj exists)
 bash cangjie/scripts/build-exchange.sh coincheck
@@ -144,6 +148,14 @@ directory for any script), `CJ_TEST_OUT` (dispatch/binaries for `test-runner.sh`
   apply). The transpiled tests run against
   `cangjie/tests/base_test_support.cj` (`assert` + `testSharedMethods.assertDeepEqual`/
   `exchangeProp`); all 68 tests pass locally.
+- WS base tests (`npm run test-base-ws-cangjie`): the runtime selftest plus
+  `cangjie/tests/base_ws_test_manual.cj`, a Cangjie-native suite covering WS URL guards
+  (ws/wss only, loopback/private/IPv6 reserved rejection), `ArrayCache` / `ArrayCacheBySymbolById` /
+  `ArrayCacheByOutcomeById` / `ArrayCacheBySymbolBySide` / `ArrayCacheByTimestamp` semantics,
+  `WsOrderBook` snapshot/limit/stale-nonce/delta/reset plus `CountedOrderBook` and
+  `IndexedOrderBook` sides, `WsClient` future reuse/resolve/reject/rejectAll/close/onPong,
+  options/streaming/headers/cookies/protocols wiring, send throttling from `rateLimit`, and
+  `Exchange.close` cache/client cleanup. All assertions pass locally.
 - Static fixture runner reads the official `ts/src/test/static/{request,response}/<ex>.json` +
   `markets/<ex>.json` + `currencies/<ex>.json`, builds a per-exchange typed dispatcher with
   `build/cangjieTestDispatch.ts`, mocks `fetch` for response fixtures, compares URL/body/parsed
@@ -172,7 +184,7 @@ directory for any script), `CJ_TEST_OUT` (dispatch/binaries for `test-runner.sh`
   id prefixes, Referer/partner/source headers, request body fields (`params.broker_id`,
   `order_tag`, `brokerId`, `media`, `tag`, `referral_code`, ...) and the full Binance spot/swap/
   option/implicit API matrix; `--baseTests` routes to the runtime selftest and emits the
-  base-test success markers.
+  base-test success markers (`--baseTests --ws` runs the WS base suite instead of the REST one).
 - Per-exchange type check / staticlib build compiles the runtime list + the exchange's full
   inheritance chain (`*_api.cj`, `*.cj`, and `*_pro.cj` closure for pro).
 - Live smoke is manual only (earlier smoke runs verified these against public WS endpoints):
@@ -200,6 +212,7 @@ Runs on `ubuntu-latest` on push/PR to `main`/`master` and `workflow_dispatch`. S
    generated sources are gitignored and absent from a fresh checkout).
 5. `npm run test-cangjie`, `npm run pre-transpile-cj`, REST + Pro transpile,
    `bash cangjie/scripts/selftest.sh`, `npm run test-base-rest-cangjie` (68 official base tests),
+   `npm run test-base-ws-cangjie` (Cangjie-native WS base suite),
    static request/response fixtures
    (`npx tsx build/cangjieTranspiler.ts --all` + `npm run test-cangjie-offline` with
    `CANGJIE_OFFLINE_EXCHANGES=all`, `CANGJIE_TEST_JOBS=4`; all 92 fixture exchanges),
@@ -221,7 +234,8 @@ for static request/response fixtures, live public unified methods and `--idTests
 ### Current test coverage / not yet covered
 
 - Covered offline: printer/IR unit tests, runtime selftest, all 68 official base tests
-  (66 transpiled + hand-written `testCryptography`/`testLanguageSpecific` portable checks),
+  (66 transpiled + hand-written `testCryptography`/`testLanguageSpecific` portable checks), the
+  Cangjie-native WS base suite (`test-base-ws-cangjie`),
   all 92 official static request/response fixture exchanges (90 executed + apex/lighter skipped
   for parity with the other non-WASM backends; 7,477 entries), all 52 static WS frame fixture
   exchanges (399 entries), brokerId (`--idTests`) for all 30 official brokerId exchanges, and
@@ -235,9 +249,9 @@ for static request/response fixtures, live public unified methods and `--idTests
   smoke exchanges listed above.
 - Not yet covered: the Node/prototype-only subtests of
   `language_specific/test.languageSpecific` (JS reflection, local HTTP/TLS servers), the official
-  `ts/src/pro/test/base` WS base suite (it is largely native TS/JS tests; Cangjie's cache /
-  OrderBook / Client-future behaviour is covered by the runtime selftest assertions instead),
-  and wider live coverage (private endpoints / all exchanges / live WS loops remain manual).
+  `ts/src/pro/test/base` suite is not auto-transpiled (it is largely native TS/JS tests; Cangjie
+  runs its native equivalent in `tests/base_ws_test_manual.cj` instead), and wider live coverage
+  (private endpoints / all exchanges / live WS loops remain manual).
 
 - Static WS fixtures use `Client.setupMockTransport()`: no socket is opened, outgoing frames are
   recorded in `mockSentMessages`, and the test runner injects fixture frames through

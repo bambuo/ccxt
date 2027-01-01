@@ -402,7 +402,9 @@ function printStmtInner(ctx: CangjiePrintContext, stmt: IRStmt, level: number): 
         // described fields, which the TS constructor has already folded: call ensureDescribed()
         // right after construction in classless (test) modules.
         if (ctx.mod.classes.length === 0 && init.kind === 'newExpr'
-            && (init.className === 'Exchange' || init.className === 'PredictionExchange' || init.restExchangeId !== undefined)) {
+            && (init.className === 'Exchange' || init.className === 'ccxt.Exchange'
+                || init.className === 'PredictionExchange' || init.className === 'ccxt.PredictionExchange'
+                || init.restExchangeId !== undefined)) {
             return [declLine, `${ind}${binding.cjName}.ensureDescribed()`];
         }
         return [declLine];

@@ -159,7 +159,12 @@ export function cjType(t: IRType): string {
     case 'tuple': return `(${t.elems.map(cjType).join(', ')})`;
     case 'dict':
     case 'struct': return CANGJIE_RUNTIME.dictType;
-    case 'class': return capitalizeCj(t.name);
+    case 'class': {
+        // Test modules import `ccxt` by namespace; lower types as `ccxt.Exchange`, which is the
+        // same Cangjie class as the plain `Exchange` constructor.
+        const name = t.name.indexOf('ccxt.') === 0 ? t.name.slice('ccxt.'.length) : t.name;
+        return capitalizeCj(name);
+    }
     case 'promise': return `Future<${cjType(t.inner)}>`;
     case 'union': {
         const members = t.members.filter((m) => m.kind !== 'null');

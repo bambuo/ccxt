@@ -3616,9 +3616,7 @@ class SourceLowerer {
             && node.expression.name !== undefined;
         const className: string = isSimpleIdent
             ? node.expression.text
-            : ccxtQualified
-                ? node.expression.name.text
-                : this.text.slice(this.tokenStart(node.expression), node.expression.end).trim();
+            : this.text.slice(this.tokenStart(node.expression), node.expression.end).trim();
         const isLocalCtor = isSimpleIdent
             && (env.has(className) || this.declaredTypes.has(className) || this.isLocalSymbol(node.expression));
         const isDynamicTarget = (!isSimpleIdent && !ccxtQualified) || isLocalCtor;
