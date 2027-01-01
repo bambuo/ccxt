@@ -267,3 +267,12 @@ jobs:
             !cangjie/cjpm.lock
             !cangjie/.mimosa/
           if-no-files-found: error
+
+      - name: Cangjie live public unified-method smoke tests
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          # Live public endpoints (no credentials): loadMarkets + fetchCurrencies/fetchTicker(s)/
+          # fetchOrderBook/fetchTrades/fetchOHLCV/fetchStatus/fetchTime on two stable venues.
+          npx tsx build/cangjieTranspiler.ts coinbase kraken
+          node run-tests --cangjie coinbase kraken

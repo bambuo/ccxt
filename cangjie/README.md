@@ -210,6 +210,8 @@ Runs on `ubuntu-latest` on push/PR to `main`/`master` and `workflow_dispatch`. S
    `build-exchange.sh <id>` (scoped, `timeout-minutes: 60` for the compile step; job timeout
    90 minutes).
 6. Upload the `cangjie/` tree (excluding `target/` and `cjpm.lock`) as the `cangjie-files` artifact.
+7. Live public unified-method smoke: `node run-tests --cangjie coinbase kraken` (no credentials;
+   transplies those two venues first so scoped runs also work).
 
 Generated `src/*.cj` files are gitignored, so unlike the other backends this workflow does
 **not** commit generated sources back to `master`; the artifact is the handoff (change the
@@ -227,11 +229,15 @@ for static request/response fixtures, live public unified methods and `--idTests
   `build-all.sh`); `.github/workflows/cangjie.yml` runs the base tests, full static
   request/response (all 92 fixture exchanges), full static WS (all 52), and full brokerId
   suites on every Cangjie run.
-- Covered live (manual/smoke): public unified-method suite (`loadMarkets` + fetch* subset) on
-  bitstamp, coinbase and kraken, plus the Cangjie Pro WS smoke exchanges listed above.
+- Covered live: CI runs a public unified-method smoke on coinbase and kraken
+  (`loadMarkets` + fetch* subset, no credentials); local manual smoke also passes bitstamp
+  (its `fetchTrades` endpoint can transiently return an empty hour), plus the Cangjie Pro WS
+  smoke exchanges listed above.
 - Not yet covered: the Node/prototype-only subtests of
-  `language_specific/test.languageSpecific` (JS reflection, local HTTP/TLS servers) and any
-  automated live lane (live runs remain manual smoke tests).
+  `language_specific/test.languageSpecific` (JS reflection, local HTTP/TLS servers), the official
+  `ts/src/pro/test/base` WS base suite (it is largely native TS/JS tests; Cangjie's cache /
+  OrderBook / Client-future behaviour is covered by the runtime selftest assertions instead),
+  and wider live coverage (private endpoints / all exchanges / live WS loops remain manual).
 
 - Static WS fixtures use `Client.setupMockTransport()`: no socket is opened, outgoing frames are
   recorded in `mockSentMessages`, and the test runner injects fixture frames through
