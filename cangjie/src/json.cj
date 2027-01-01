@@ -312,7 +312,7 @@ func jsonStringifyValue(value: Any, out: ArrayList<Byte>, includeNulls: Bool): U
         var first = true
         for (k in dict.keys()) {
             let item = dict.jsGet(k)
-            if (IsNull(item) && !includeNulls) { continue }
+            if (IsNull(item) && !(item is JsonNullValue) && !includeNulls) { continue }
             if (!first) { out.add(b',') }
             first = false
             jsonEscape(k, out)

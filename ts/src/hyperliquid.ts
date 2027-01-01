@@ -6792,8 +6792,8 @@ export default class hyperliquid extends Exchange {
      * @param {object|object[]|string} response the info endpoint response
      * @returns {object[]} the response array, or an empty array for any other response
      */
-    infoList (response: Dict | List | string): Dict[] {
-        let result: Dict[] = [];
+    infoList (response: Dict | List | string): List {
+        let result: List = [];
         if (Array.isArray (response)) {
             result = response;
         }

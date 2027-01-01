@@ -6,7 +6,7 @@ import Exchange from './abstract/whitebit.js';
 import { ExchangeNotAvailable, ExchangeError, DDoSProtection, BadSymbol, InvalidOrder, ArgumentsRequired, AuthenticationError, OrderNotFound, PermissionDenied, InsufficientFunds, BadRequest, NotSupported } from './base/errors.js';
 import { Precise } from './base/Precise.js';
 import { TICK_SIZE } from './base/functions/number.js';
-import type { Account, BalanceAccount, Balances, Bool, BorrowInterest, Conversion, Currency, CurrencyInterface, Currencies, DepositAddress, Dict, int, Int, FundingHistory, FundingRate, FundingRateHistory, FundingRates, List, Market, NullableDict, Num, OHLCV, Order, OrderBook, OrderSide, OrderType, Position, Str, Strings, Ticker, Tickers, Trade, TradingFees, Transaction, TransferEntry, Fee, FeeString, DepositWithdrawFees, Status, Endpoint } from './base/types.js';
+import type { Account, BalanceAccount, Balances, Bool, BorrowInterest, Conversion, Currency, CurrencyInterface, Currencies, DepositAddress, Dict, int, Int, FundingHistory, FundingRate, FundingRateHistory, FundingRates, List, Market, NullableDict, NullableList, Num, OHLCV, Order, OrderBook, OrderSide, OrderType, Position, Str, Strings, Ticker, Tickers, Trade, TradingFees, Transaction, TransferEntry, Fee, FeeString, DepositWithdrawFees, Status, Endpoint } from './base/types.js';
 
 //  ---------------------------------------------------------------------------
 
@@ -1491,49 +1491,56 @@ export default class whitebit extends Exchange {
             market = this.market (symbol);
             request['market'] = market['id'];
         }
+        // Only the request stays inside try/catch; the lookup and the return live outside of it
         // Try active orders first (if enabled)
+        let activeOrders: NullableList = undefined;
         if (checkActive) {
             try {
                 const response = await this.v4PrivatePostOrders (this.extend (request, paramsOmitted));
-                // Search for order in active orders response (array format)
-                const orders: Dict[] = this.toArray (response);
-                for (let i = 0; i < orders.length; i++) {
-                    const order = orders[i];
-                    const orderId = this.safeString (order, 'orderId', '');
-                    if (orderId === id) {
-                        const marketId = this.safeString (order, 'market');
-                        const marketNew = this.safeMarket (marketId, undefined, '_');
-                        return this.parseOrder (this.safeDict (orders, i, {}), marketNew);
-                    }
-                }
+                // Active orders response is an array format
+                activeOrders = this.toArray (response);
             } catch (error) {
                 if (!(error instanceof OrderNotFound)) {
                     throw error;
                 }
             }
         }
+        if (activeOrders !== undefined) {
+            for (let i = 0; i < activeOrders.length; i++) {
+                const order = activeOrders[i];
+                const orderId = this.safeString (order, 'orderId', '');
+                if (orderId === id) {
+                    const marketId = this.safeString (order, 'market');
+                    const marketNew = this.safeMarket (marketId, undefined, '_');
+                    return this.parseOrder (this.safeDict (activeOrders, i, {}), marketNew);
+                }
+            }
+        }
         // Try executed orders (if enabled)
+        let executedById: NullableDict = undefined;
         if (checkExecuted) {
             try {
                 const response = await this.v4PrivatePostTradeAccountOrderHistory (this.extend (request, paramsOmitted));
-                // Search for order in executed orders response (object format)
-                const executedById: Dict = this.extend ({}, response);
-                const marketIds = Object.keys (executedById);
-                for (let i = 0; i < marketIds.length; i++) {
-                    const marketId = marketIds[i];
-                    const marketNew = this.safeMarket (marketId, undefined, '_');
-                    const marketOrders: Dict[] = this.safeList (response, marketId, []);
-                    for (let j = 0; j < marketOrders.length; j++) {
-                        const order = marketOrders[j];
-                        const orderId = this.safeString (order, 'id', '');
-                        if (orderId === id) {
-                            return this.parseOrder (this.safeDict (marketOrders, j, {}), marketNew);
-                        }
-                    }
-                }
+                // Executed orders response is an object format keyed by market id
+                executedById = this.extend ({}, response);
             } catch (error) {
                 if (!(error instanceof OrderNotFound)) {
                     throw error;
+                }
+            }
+        }
+        if (executedById !== undefined) {
+            const marketIds = Object.keys (executedById);
+            for (let i = 0; i < marketIds.length; i++) {
+                const marketId = marketIds[i];
+                const marketNew = this.safeMarket (marketId, undefined, '_');
+                const marketOrders: Dict[] = this.safeList (executedById, marketId, []);
+                for (let j = 0; j < marketOrders.length; j++) {
+                    const order = marketOrders[j];
+                    const orderId = this.safeString (order, 'id', '');
+                    if (orderId === id) {
+                        return this.parseOrder (this.safeDict (marketOrders, j, {}), marketNew);
+                    }
                 }
             }
         }

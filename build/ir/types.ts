@@ -557,7 +557,7 @@ export type IRExpr =
     | (IRExprBase & { kind: 'intLit'; value: number; raw?: string })
     | (IRExprBase & { kind: 'floatLit'; value: number; raw?: string })
     | (IRExprBase & { kind: 'boolLit'; value: boolean })
-    | (IRExprBase & { kind: 'nullLit' })
+    | (IRExprBase & { kind: 'nullLit'; explicitNull?: boolean })
     | (IRExprBase & { kind: 'arrayLit'; elements: IRArrayElem[] })
     | (IRExprBase & { kind: 'dictLit'; entries: IRDictEntry[] })
     | (IRExprBase & { kind: 'varRef'; name: string; isClassOrConst?: boolean; isErrorClass?: boolean; cryptoAlgo?: string })

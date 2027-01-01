@@ -951,3 +951,28 @@ test('Cangjie indexes a tuple with a constant subscript instead of AsArr', () =>
     assert.ok(out.some((line) => line.includes('this.pair()[0]')), 'tuple subscript syntax');
     assert.ok(!out.some((line) => line.includes('AsArr(this.pair())')), 'no list bridge on a tuple');
 });
+
+test('Cangjie instanceof on a class operand checks the bare operand, never `as Any`', () => {
+    // A catch parameter is statically `Exception`, so `error instanceof OrderNotFound` needs the
+    // runtime subtype check. Cangjie `as` always yields an Option: `(x as Any) is Cls` therefore
+    // tests the Option wrapper and is always false at runtime (verified on cjc 1.2.1), silently
+    // disabling every `catch (e) { if (e instanceof X) ... }` branch. cjc accepts `is` against an
+    // unrelated class and answers false, so the bare operand is both valid and correct.
+    const source = `${TYPE_ALIASES}\nimport { Exchange } from './abstract/demo.js';\nexport default class demo extends Exchange {\n
+        async fetchOrder(id: string): Promise<Order> {
+            try {
+                await this.v4PrivatePostOrders({});
+            } catch (error) {
+                if (!(error instanceof OrderNotFoundError)) {
+                    throw error;
+                }
+            }
+            throw new OrderNotFoundError('not found');
+        }
+    }\nclass OrderNotFoundError { }\n`;
+    const { sourceFile, checker } = createInMemoryIRProgram(source, 'ts/src/demo.ts');
+    const out = lines(new CangjiePrinter().printModule(lowerSourceFile(sourceFile, checker, { strict: true })));
+    assert.ok(out.some((l) => l.includes('} catch (error: Exception) {')), out.join('\n'));
+    assert.ok(out.some((l) => l.includes('if (!((error) is OrderNotFoundError)) {')), out.join('\n'));
+    assert.ok(!out.some((l) => /as Any\)\s*is\b/.test(l)), '`as Any` under `is` tests the Option wrapper');
+});

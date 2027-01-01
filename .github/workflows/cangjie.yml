@@ -4,10 +4,14 @@ run-name: ${{ github.event.head_commit.message || github.event.pull_request.titl
 env:
   HEAD_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
   CANGJIE_VERSION: "1.2.1"
-  # Representative exchange set for the offline static request/response fixture lane.
-  CANGJIE_OFFLINE_EXCHANGES: "bitstamp coinbase kraken bitvavo bithumb bitso okx extended delta hollaex"
-  # Representative exchange set for the offline static WS frame fixture lane.
-  CANGJIE_WS_EXCHANGES: "bitstamp coinbase kraken bitvavo bithumb bybit okx gate binance paradex foxbit blofin bit2me"
+  # Full offline static request/response fixture lane: every exchange with a static fixture
+  # (92 in the union of request + response fixtures; apex and lighter are platform-skipped
+  # like the other non-WASM backends, leaving 90 executed locally and in CI).
+  CANGJIE_OFFLINE_EXCHANGES: "all"
+  # Parallel exchange workers for test-offline.sh (Cangjie compilation is the slow step).
+  CANGJIE_TEST_JOBS: "4"
+  # Full offline static WS frame fixture lane (all 52 exchanges with a static WS fixture).
+  CANGJIE_WS_EXCHANGES: "all"
   # Offline brokerId test set (all 30 official brokerId exchanges).
   CANGJIE_ID_EXCHANGES: "binance okx cryptocom bybit kucoin kucoinfutures bitget mexc htx woo bingx phemex blofin hyperliquid coinbaseinternational coinbase woofipro xt paradex hashkey cryptomus derive modetrade backpack toobit weex foxbit bithumb extended bit2me"
   # Official Cangjie 1.2.1 linux-x64 SDK archive. Override with repository variable CANGJIE_SDK_URL.
@@ -205,9 +209,15 @@ jobs:
         timeout-minutes: 35
         run: |
           set -euo pipefail
-          # Ensure the representative fixture exchanges (and their dependencies) are generated
-          # even on scoped PRs that only transpiled another venue.
-          npx tsx build/cangjieTranspiler.ts $CANGJIE_OFFLINE_EXCHANGES
+          # Ensure every fixture exchange (and its dependencies) is generated even on scoped
+          # PRs that only transpiled another venue. The lane runs all 92 static fixture exchanges
+          # (union of request + response fixtures; apex/lighter are platform-skipped like the
+          # other non-WASM backends, leaving 90 executed).
+          if [ "$CANGJIE_OFFLINE_EXCHANGES" = "all" ]; then
+            npx tsx build/cangjieTranspiler.ts --all
+          else
+            npx tsx build/cangjieTranspiler.ts $CANGJIE_OFFLINE_EXCHANGES
+          fi
           npm run test-cangjie-offline
 
       - name: Cangjie static WS frame fixture tests
@@ -216,7 +226,11 @@ jobs:
           set -euo pipefail
           # Static WS fixtures replay official ts/src/test/static/ws/*.json frames through a
           # mocked transport and assert the watch* results and sent subscription frames.
-          npx tsx build/cangjieTranspiler.ts --pro $CANGJIE_WS_EXCHANGES
+          if [ "$CANGJIE_WS_EXCHANGES" = "all" ]; then
+            npx tsx build/cangjieTranspiler.ts --pro --all
+          else
+            npx tsx build/cangjieTranspiler.ts --pro $CANGJIE_WS_EXCHANGES
+          fi
           npm run ws-tests-cangjie
 
       - name: Cangjie brokerId tests

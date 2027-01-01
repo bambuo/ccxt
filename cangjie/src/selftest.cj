@@ -15,6 +15,10 @@ func expect(name: String, actual: String, expected: String): Int64 {
     0
 }
 
+func expect(name: String, actual: ?String, expected: String): Int64 {
+    expect(name, actual ?? "", expected)
+}
+
 func expectBool(name: String, actual: Bool, expected: Bool): Int64 {
     expect(name, actual.toString(), expected.toString())
 }
@@ -1781,6 +1785,25 @@ main(): Int64 {
     cfgCredEx.ensureDescribed()
     failed += expect("config.accountId", cfgCredEx.accountId, "12345")
     failed += expect("config.login", cfgCredEx.login, "login")
+    // Cangjie `as` always yields an Option: `(x as Any) is Cls` tests the wrapper and is always
+    // false, while the bare operand (and an implicit widening to Any) keeps the runtime type.
+    // Generated `catch (e) { e instanceof X }` relies on this (printers/cangjie/expr.ts typeCheckExpr).
+    var caughtOpt: ?Exception = None
+    try {
+        throw OrderNotFound("selftest")
+    } catch (e: Exception) {
+        caughtOpt = Some(e)
+    }
+    if (let Some(caught) <- caughtOpt) {
+        failed += expectBool("instanceof.catchBare", (caught is OrderNotFound), true)
+        failed += expectBool("instanceof.catchBase", (caught is ExchangeError), true)
+        failed += expectBool("instanceof.catchUnrelated", (caught is NetworkError), false)
+        failed += expectBool("instanceof.asAnyLosesType", ((caught as Any) is OrderNotFound), false)
+        let widened: Any = caught
+        failed += expectBool("instanceof.implicitAnyKeepsType", (widened is OrderNotFound), true)
+    } else {
+        failed += expectBool("instanceof.caught", false, true)
+    }
     if (failed == 0) {
         println("selftest: all ok")
     } else {

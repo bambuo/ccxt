@@ -17,6 +17,8 @@ export interface ExprResult {
     prec?: number;
     /** A bare `undefined`/`null`: rendered per target (`None` for an Option, `NULL` inside Any). */
     isNullLiteral?: boolean;
+    /** The source literal was JSON `null` (kept distinct from `undefined` when serialized). */
+    explicitNull?: boolean;
     /** An integer literal and its value: Cangjie never converts one to Float64 implicitly. */
     intLit?: { value: number; raw?: string };
     /** A constant integer expression: Cangjie picks the smallest literal type for it in `Any`. */
@@ -117,9 +119,10 @@ function fromAny(code: string, target: string): string {
     return `(((${code}) as ${target}).getOrThrow())`;
 }
 
-/** `undefined` stored into a slot: `NULL` inside Any, `None` in an Option. */
-export function nullValueFor(targetCj: string): string {
-    return targetCj === ANY ? RT.nullValue : 'None';
+/** `undefined` stored into a slot: `NULL` inside Any, `None` in an Option; explicit `null` keeps a marker inside Any. */
+export function nullValueFor(targetCj: string, explicitNull = false): string {
+    if (targetCj !== ANY) return 'None';
+    return explicitNull ? RT.jsonNull : RT.nullValue;
 }
 
 /**
@@ -140,7 +143,7 @@ export function anyListOf(code: string, listCj: string): string {
  * always safe as a member-access base (atomic or parenthesized).
  */
 export function coerce(ctx: CangjiePrintContext, r: ExprResult, targetCj: string, asBase = false): string {
-    if (r.isNullLiteral) return nullValueFor(targetCj);
+    if (r.isNullLiteral) return nullValueFor(targetCj, r.explicitNull === true);
     const from = r.cjType;
     const pass = (x: ExprResult): string => (asBase ? base(x.code, x) : x.code);
     // A container expression rebuilt element-wise must be evaluated once: the per-slot reads
@@ -225,6 +228,12 @@ export function coerce(ctx: CangjiePrintContext, r: ExprResult, targetCj: string
             return `(${base(r.code, r)}.map({ __x => ${mapped} }))`;
         }
         if (inner === 'Nothing') return pass(r);
+        // A nullable number landing in a bare Float64 slot keeps TS's undefined value as the
+        // Float64 NaN sentinel (FloatToAny / comparisons already treat NaN as undefined) instead
+        // of throwing when the source is a safeNumber/parseNumber miss.
+        if (inner === 'Float64' && targetCj === 'Float64') {
+            return `(${base(r.code, r)} ?? Float64.NaN)`;
+        }
         return coerce(ctx, { code: `${base(r.code, r)}.getOrThrow()`, cjType: inner, atomic: true }, targetCj, asBase);
     }
     // A tuple reaching a list slot (OHLCV rows passed to a List[] helper): rebuild the list
@@ -396,6 +405,10 @@ export function listTarget(ctx: CangjiePrintContext, e: { target: IRExpr }): { s
         if (binding !== undefined && isListCj(binding.declCj)) {
             return { src: binding.cjName, listCj: binding.declCj, elemCj: listElemCj(binding.declCj) ?? ANY };
         }
+        if (binding !== undefined && isOptionCj(binding.declCj) && isListCj(binding.declCj.slice(1))) {
+            const innerList = binding.declCj.slice(1);
+            return { src: `${binding.cjName}.getOrThrow()`, listCj: innerList, elemCj: listElemCj(innerList) ?? ANY };
+        }
     }
     const src = coerce(ctx, printExpr(ctx, e.target), listCj, true);
     return { src, listCj, elemCj: listElemCj(listCj) ?? ANY };
@@ -493,7 +506,9 @@ function compareExpr(ctx: CangjiePrintContext, e: Extract<IRExpr, { kind: 'compa
     }
     // Any on either side: JS strict equality / relational semantics live in the runtime.
     if (cmpOp === 'eq' || cmpOp === 'neq') {
-        return bool(`${cmpOp === 'eq' ? RT.eq : RT.neq}(${l.code}, ${r.code})`);
+        const lAny = coerce(ctx, l, ANY);
+        const rAny = coerce(ctx, r, ANY);
+        return bool(`${cmpOp === 'eq' ? RT.eq : RT.neq}(${lAny}, ${rAny})`);
     }
     const lf = intoDomain(l, 'float');
     const rf = intoDomain(r, 'float');
@@ -614,7 +629,7 @@ function listElemIr(e: Extract<IRExpr, { kind: 'arrayLit' }>, hint?: IRType): IR
 /** One element of an array literal, coerced to the list's element type. */
 function listItem(ctx: CangjiePrintContext, x: IRExpr, elemIr: IRType, elemCj: string): string {
     const r = printExpr(ctx, x, elemIr);
-    return r.isNullLiteral ? nullValueFor(elemCj) : coerce(ctx, r, elemCj);
+    return r.isNullLiteral ? nullValueFor(elemCj, r.explicitNull === true) : coerce(ctx, r, elemCj);
 }
 
 /**
@@ -634,7 +649,7 @@ function arrayLitExpr(ctx: CangjiePrintContext, e: Extract<IRExpr, { kind: 'arra
         const items = e.elements.map((x, i) => {
             const elemCj = cjType(hint.elems[i]);
             const r = printExpr(ctx, x.expr, hint.elems[i]);
-            return r.isNullLiteral ? nullValueFor(elemCj) : coerce(ctx, r, elemCj);
+            return r.isNullLiteral ? nullValueFor(elemCj, r.explicitNull === true) : coerce(ctx, r, elemCj);
         });
         const tupleCj = cjType(hint);
         return { code: `(${items.join(', ')})`, cjType: tupleCj, atomic: true };
@@ -664,11 +679,11 @@ function arrayLitExpr(ctx: CangjiePrintContext, e: Extract<IRExpr, { kind: 'arra
         if (mixed) {
             // Heterogeneous literal (`[id, bool, ...]` typed as number[] by the IR): an Any list
             // accepts every element.
-            const items = printed.map((p) => (p.isNullLiteral ? RT.nullValue : coerce(ctx, p, ANY)));
+            const items = printed.map((p) => (p.isNullLiteral ? nullValueFor(ANY, p.explicitNull === true) : coerce(ctx, p, ANY)));
             return { code: items.length === 0 ? `ArrayList<${ANY}>()` : `ArrayList<${ANY}>([${items.join(', ')}])`, cjType: `ArrayList<${ANY}>`, atomic: true };
         }
         const items = printed.map((p) => {
-            if (p.isNullLiteral) return nullValueFor(elemCj);
+            if (p.isNullLiteral) return nullValueFor(elemCj, p.explicitNull === true);
             const code = coerce(ctx, p, elemCj);
             // Into an Option element slot a bare value must be boxed explicitly: the literal's
             // array type has to be `Array<?T>` to feed the `ArrayList<?T>` constructor.
@@ -720,7 +735,7 @@ export function spreadListParts(ctx: CangjiePrintContext, e: Extract<IRExpr, { k
 
 /** An already-printed value on its way into a dictionary slot (the `Any` world). */
 function dictSlot(ctx: CangjiePrintContext, r: ExprResult): string {
-    return r.isNullLiteral ? RT.nullValue : coerce(ctx, r, ANY);
+    return r.isNullLiteral ? nullValueFor(ANY, r.explicitNull === true) : coerce(ctx, r, ANY);
 }
 
 function dictKey(ctx: CangjiePrintContext, key: IRExpr, computed?: boolean): string {
@@ -982,7 +997,16 @@ function pickBaseSigFor(ctx: CangjiePrintContext, method: string, args: readonly
             continue;
         }
         if (args[i] !== undefined) {
-            argCjs[i] = cjType(args[i].type);
+            const arg = args[i];
+            // A TS cast from a nullable value to a non-nullable type is erased at runtime: `x as string`
+            // still holds undefined when x is undefined. Choose the hand-written overload by the
+            // underlying nullable type so a call like `safeString (m, k, x as string)` lands on the
+            // nullable overload instead of unwrapping the Option with `getOrThrow()`.
+            if (arg.kind === 'cast' && arg.type.kind !== 'nullable' && arg.expr.type.kind === 'nullable') {
+                argCjs[i] = cjType(arg.expr.type);
+                continue;
+            }
+            argCjs[i] = cjType(arg.type);
             continue;
         }
         // Omitted slot: a literal default materialises bare (cjc picks the bare-parameter
@@ -1011,11 +1035,29 @@ function typeCheckExpr(ctx: CangjiePrintContext, e: Extract<IRExpr, { kind: 'typ
         else check = 'false';
     } else if (e.check === 'instanceOf') {
         const name = classRef(e.className!);
-        check = r.cjType === ANY ? `${r.code} is ${name}` : (r.cjType === name ? 'true' : 'false');
+        if (r.cjType === ANY) {
+            check = `((${r.code}) is ${name})`;
+        } else if (r.cjType === name) {
+            check = 'true';
+        } else if (isClassCjValue(r.cjType) || isOptionCj(r.cjType)) {
+            // A catch parameter is statically typed as the base `Exception`; the runtime subtype
+            // check is still required (`error instanceof OrderNotFound`). Cangjie `as` always yields
+            // an Option, so `(x as Any) is Cls` would test the Option wrapper (always false): an
+            // Option widens through the helper, a class operand is used bare (cjc accepts `is`
+            // against an unrelated class and answers false at runtime).
+            const operand = isOptionCj(r.cjType) ? `${RT.optToAny}(${r.code})` : `(${r.code})`;
+            check = `(${operand} is ${name})`;
+        } else {
+            check = 'false';
+        }
     } else if (e.check === 'isArray') {
         // A Dict-typed value may be a ListParams runtime array (implicit API list bodies /
         // `params` in sign(), where TS annotations say Dict but runtime values can be lists).
-        check = r.cjType === ANY ? `${RT.isArr}(${r.code})` : (isListCj(r.cjType) ? 'true' : (r.cjType === RT.dictType ? `${RT.isArr}(${r.code})` : 'false'));
+        if (isOptionCj(r.cjType) && isListCj(r.cjType.slice(1))) {
+            check = `${base(r.code, r)}.isSome()`;
+        } else {
+            check = r.cjType === ANY ? `${RT.isArr}(${r.code})` : (isListCj(r.cjType) ? 'true' : (r.cjType === RT.dictType ? `${RT.isArr}(${r.code})` : 'false'));
+        }
     } else {
         // Cangjie `is` needs an Any operand; a statically known type answers without a check.
         // An Option widens through a function — `x ?? NULL` directly under `is` has no Any
@@ -1078,7 +1120,7 @@ export function printExpr(ctx: CangjiePrintContext, e: IRExpr, hint?: IRType): E
     case 'boolLit':
         return { code: e.value ? 'true' : 'false', cjType: 'Bool', atomic: true };
     case 'nullLit':
-        return { code: 'None', cjType: '?Any', atomic: true, isNullLiteral: true };
+        return { code: 'None', cjType: '?Any', atomic: true, isNullLiteral: true, explicitNull: e.explicitNull === true };
     case 'arrayLit':
         return arrayLitExpr(ctx, e, hint);
     case 'dictLit':
@@ -1117,6 +1159,9 @@ export function printExpr(ctx: CangjiePrintContext, e: IRExpr, hint?: IRType): E
         // instead of mapping `AsDict`/`AsStr` over values whose runtime shape is unknown.
         if (binding.declCj === 'ArrayList<Any>' && readCj.startsWith('ArrayList<') && readCj !== binding.declCj) {
             return { code: binding.cjName, cjType: binding.declCj, atomic: true };
+        }
+        if (isOptionCj(binding.declCj) && binding.declCj.slice(1) === 'ArrayList<Any>' && readCj.startsWith('ArrayList<') && readCj !== 'ArrayList<Any>') {
+            return { code: `${binding.cjName}.getOrThrow()`, cjType: 'ArrayList<Any>', atomic: true };
         }
         return { code: coerce(ctx, { code: binding.cjName, cjType: binding.declCj, atomic: true }, readCj), cjType: readCj, atomic: true };
     }

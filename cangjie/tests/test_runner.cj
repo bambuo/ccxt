@@ -33,6 +33,11 @@ func TestArgStr(args: ArrayList<Any>, index: Int64, defaultValue: String): Strin
     let value = args[index]
     if (IsNull(value)) { return defaultValue }
     if (let Some(s) <- (value as String)) { return s }
+    if (let Some(i) <- (value as Int64)) { return i.toString() }
+    if (let Some(f) <- (value as Float64)) {
+        if (!f.isNaN()) { return FloatStr(f) }
+    }
+    if (let Some(b) <- (value as Bool)) { return if (b) { "true" } else { "false" } }
     throw ExchangeError("expected string fixture arg at index ${index.toString()}, got ${TypeOf(value)}")
 }
 
@@ -41,7 +46,7 @@ func TestArgOptStr(args: ArrayList<Any>, index: Int64, defaultValue: ?String): ?
     let value = args[index]
     if (IsNull(value)) { return defaultValue }
     if (let Some(s) <- (value as String)) { return Some(s) }
-    throw ExchangeError("expected string/null fixture arg at index ${index.toString()}, got ${TypeOf(value)}")
+    Some(TestArgStr(args, index, ""))
 }
 
 func TestArgFloat(args: ArrayList<Any>, index: Int64, defaultValue: Float64): Float64 {
@@ -284,8 +289,15 @@ func TestIsEmptyOutputValue(value: Any): Bool {
 }
 
 func TestAsArrayListValue(value: Any): ?ArrayList<Any> {
-    if (let Some(list) <- (value as ArrayList<Any>)) { return Some(list) }
-    if (let Some(like) <- (value as WsArrayLike)) { return Some(like.items()) }
+    if (value is ArrayList<Any> || value is ArrayList<Dict> || value is ArrayList<String> || value is ArrayList<Int64> || value is ArrayList<Float64> || value is ArrayList<Bool> || value is WsArrayLike) {
+        return Some(AsArr(value))
+    }
+    if (let Some(opt) <- (value as Option<ArrayList<Any>>)) { return Some(AsArr(opt)) }
+    if (let Some(opt) <- (value as Option<ArrayList<String>>)) { return Some(AsArr(opt)) }
+    if (let Some(opt) <- (value as Option<ArrayList<Dict>>)) { return Some(AsArr(opt)) }
+    if (let Some(opt) <- (value as Option<ArrayList<Int64>>)) { return Some(AsArr(opt)) }
+    if (let Some(opt) <- (value as Option<ArrayList<Float64>>)) { return Some(AsArr(opt)) }
+    if (let Some(opt) <- (value as Option<ArrayList<Bool>>)) { return Some(AsArr(opt)) }
     None
 }
 
@@ -384,8 +396,8 @@ func TestAssertNewAndStoredOutput(exchange: Exchange, skipKeys: ArrayList<String
         return
     }
     if (newKind == 3) {
-        let newNum = exchange.parseToNumeric(exchange.numberToString(newOutput))
-        let storedNum = exchange.parseToNumeric(exchange.numberToString(storedOutput))
+        let newNum = exchange.parseToNumeric(OptToAny(exchange.numberToString(newOutput)))
+        let storedNum = exchange.parseToNumeric(OptToAny(exchange.numberToString(storedOutput)))
         TestAssert(newNum == storedNum, "output value mismatch: ${newNum.toString()} != ${storedNum.toString()}", storedOutput, newOutput, assertingKey)
         return
     }
@@ -868,6 +880,22 @@ func TestRunStaticWsFixture(exchangeId: String, testName: ?String, root: String)
     0
 }
 
+func TestExchangeDisabledForCangjie(exchange: Exchange, exchangeData: Dict): Bool {
+    if (exchange.safeBool(exchangeData, "disabledCJ", false) || exchange.safeBool(exchangeData, "disabledCangjie", false)) {
+        return true
+    }
+    let disabledGo = exchange.safeBool(exchangeData, "disabledGO", false)
+    let disabledCs = exchange.safeBool(exchangeData, "disabledCS", false)
+    let disabledJava = exchange.safeBool(exchangeData, "disabledJava", false)
+    let disabledRs = exchange.safeBool(exchangeData, "disabledRS", false)
+    let disabledPy = exchange.safeBool(exchangeData, "disabledPy", false)
+    let disabledPhp = exchange.safeBool(exchangeData, "disabledPHP", false)
+    if (!(disabledGo && disabledCs && disabledJava)) {
+        return false
+    }
+    disabledRs || (disabledPy && disabledPhp)
+}
+
 func TestRunStaticFixture(kind: String, exchangeId: String, testName: ?String, root: String): Int64 {
     let fixturePath = "${root}/ts/src/test/static/${kind}/${exchangeId}.json"
     let textOpt = TestReadTextMaybe(fixturePath)
@@ -878,6 +906,10 @@ func TestRunStaticFixture(kind: String, exchangeId: String, testName: ?String, r
     let exchangeData = AsDict(JsonParse(textOpt.getOrThrow()))
     let harness = TestCreateOfflineHarness(root, exchangeId)
     let exchange = harness.asExchange()
+    if (TestExchangeDisabledForCangjie(exchange, exchangeData)) {
+        println("[INFO][CANGJIE][TEST_WARNING] ${exchangeId} static ${kind} fixtures skipped: disabled in the other backends")
+        return 0
+    }
     TestApplyAuth(exchange, exchangeData, kind == "request")
     let globalOptions = exchange.safeDict(exchangeData, "options", Dict())
     if (globalOptions.keys().size > 0) {

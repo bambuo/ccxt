@@ -21,7 +21,7 @@ compiled and run by `scripts/selftest.sh`.
 | `scripts/env.sh` | shared toolchain resolution (`CJC`, `CANGJIE_HOME`, version check, macOS `SDKROOT`, runtime library paths) |
 | `scripts/selftest.sh` | compile + run the offline runtime selftest |
 | `scripts/test-runner.sh` | generate dispatch + compile + run one exchange (request/response/WS fixtures, live unified, idTests, baseTests) |
-| `scripts/test-offline.sh` | static request/response/WS fixture tests for the representative sets |
+| `scripts/test-offline.sh` | static request/response/WS fixture tests for a curated default set or `all` (every exchange with a static fixture) |
 | `scripts/build-exchange.sh` | compile one exchange's REST chain (+ Pro closure) to a static library |
 | `scripts/build-all.sh` | compile every generated REST + Pro exchange in parallel |
 | `target/` | gitignored build output (`target/ci`, `target/tests`) |
@@ -71,17 +71,17 @@ bash cangjie/scripts/selftest.sh
 npm run test-cangjie-selftest        # same via npm
 
 # Static request + response fixture tests (official ts/src/test/static/<type>/<ex>.json):
-# representative set bitstamp, coinbase, kraken, bitvavo, bithumb, bitso, okx, extended,
-# delta, hollaex (results: 774 fixtures passing)
-bash cangjie/scripts/test-offline.sh both
+# all 92 fixture exchanges pass (90 executed + apex/lighter platform-skipped for parity with
+# the other non-WASM backends; 7,477 request+response fixture entries total).
+bash cangjie/scripts/test-offline.sh both         # curated default set (26 exchanges)
+CANGJIE_TEST_JOBS=4 bash cangjie/scripts/test-offline.sh both all  # full 92-exchange lane
 npm run test-cangjie-offline         # same via npm
 npm run request-cangjie -- bitstamp  # single mode/exchange
 node run-tests --cangjie --request --response bitstamp coinbase kraken
 
 # Static WS frame fixture tests (official ts/src/test/static/ws/<ex>.json): replay canned
 # frames through the mocked WS transport, assert watch* results and sent subscription frames.
-# All 52 exchange fixtures verified locally; representative CI set bitstamp, coinbase, kraken,
-# bitvavo, bithumb, bybit, okx, gate, binance, paradex, foxbit, blofin, bit2me.
+# All 52 exchange fixtures pass (399 entries across 36 methods); CI runs the full 52 set.
 bash cangjie/scripts/test-offline.sh ws
 npm run ws-tests-cangjie              # same via npm
 bash cangjie/scripts/test-runner.sh bitstamp --wsTests  # single exchange
@@ -116,9 +116,10 @@ bash cangjie/scripts/build-all.sh 4
 Environment variables: `CJC` (compiler path), `CANGJIE_HOME`, `CJ_OUT` (override the output
 directory for any script), `CJ_TEST_OUT` (dispatch/binaries for `test-runner.sh`, default
 `cangjie/target/tests`), `JOBS` (default parallelism of `build-all.sh`),
-`CANGJIE_OFFLINE_EXCHANGES` (representative fixture set, default `bitstamp coinbase kraken bitvavo bithumb bitso okx extended delta hollaex`),
-`CANGJIE_WS_EXCHANGES` (representative static WS fixture set, default `bitstamp coinbase kraken bitvavo bithumb bybit okx gate binance paradex foxbit blofin bit2me`),
+`CANGJIE_OFFLINE_EXCHANGES` (curated default set `bitstamp coinbase kraken bitvavo bithumb bitso okx extended delta hollaex gate bybit bitget polymarket grvt hyperliquid whitebit paradex kucoin bingx htx aster mexc weex toobit phemex woo`; set to `all` for all 92 static request/response fixture exchanges),
+`CANGJIE_WS_EXCHANGES` (curated default static WS fixture set `bitstamp coinbase kraken bitvavo bithumb bybit okx gate binance paradex foxbit blofin bit2me`; set to `all` for all 52),
 `CANGJIE_ID_EXCHANGES` (default all 30 official brokerId exchanges: `binance okx cryptocom bybit kucoin kucoinfutures bitget mexc htx woo bingx phemex blofin hyperliquid coinbaseinternational coinbase woofipro xt paradex hashkey cryptomus derive modetrade backpack toobit weex foxbit bithumb extended bit2me`),
+`CANGJIE_TEST_JOBS` (parallel exchange workers for `test-offline.sh`, default `1`),
 `CJ_ALLOW_VERSION_MISMATCH=1` (skip the cjc version assertion).
 
 - Printer / IR unit tests: `npm run test-cangjie` (`test.cangjie-printer.ts` +
@@ -129,18 +130,18 @@ directory for any script), `CJ_TEST_OUT` (dispatch/binaries for `test-runner.sh`
 - Static fixture runner reads the official `ts/src/test/static/{request,response}/<ex>.json` +
   `markets/<ex>.json` + `currencies/<ex>.json`, builds a per-exchange typed dispatcher with
   `build/cangjieTestDispatch.ts`, mocks `fetch` for response fixtures, compares URL/body/parsed
-  result with `skipKeys`/`forceCheckKeys`/`disabled` semantics, and emits the `[TEST_FAILURE]` /
-  `[INFO][CANGJIE][TEST_SUCCESS]` markers `run-tests.js` expects. Current verified set (774
-  fixtures): bitstamp (32 request + 9 response), coinbase (57 + 15), kraken (59 + 21), bitvavo
-  (32 + 18), bithumb (67 + 66), bitso (14 + 3), okx (174 + 50), extended (46 + 41), delta
-  (27 + 9), hollaex (23 + 11). A further 36 venues (46 exchanges total) also pass both lanes
-  locally when run individually via `test-runner.sh <id> --request --response`.
+  result with `skipKeys`/`forceCheckKeys`/`disabled` semantics, honors the per-language/platform
+  `disabled*` flags (apex and lighter are skipped like the other non-WASM backends), and emits
+  the `[TEST_FAILURE]` / `[INFO][CANGJIE][TEST_SUCCESS]` markers `run-tests.js` expects. All 92
+  fixture exchanges pass locally (90 executed, 7,477 request+response entries; apex/lighter
+  skipped for parity with the other backends); the default CLI set is a curated 26-exchange
+  subset and `CANGJIE_OFFLINE_EXCHANGES=all` / `test-offline.sh both all` runs the full set.
 - Static WS fixture runner reads `ts/src/test/static/ws/<ex>.json`, builds the same per-exchange
   typed dispatcher, puts the client in mocked-transport mode (`setupMockTransport`), replays
   text/binary frames from `messages` through `routeMessage`, asserts `parsedResponse(s)` with
   `skipKeys` semantics and checks `sentMessages` frames (`sentSkipKeys`). All 52 WS fixture
-  exchanges (399 entries across 36 methods) pass locally; CI runs the 12-exchange representative
-  set via `npm run ws-tests-cangjie`.
+  exchanges (399 entries across 36 methods) pass locally; CI runs the full 52 set via
+  `npm run ws-tests-cangjie` (`CANGJIE_WS_EXCHANGES=all`).
 - Unified-method runner executes the live public subset (`loadMarkets`, `fetchCurrencies`,
   `fetchTicker`, `fetchTickers`, `fetchOrderBook`, `fetchTrades`, `fetchOHLCV`, `fetchStatus`,
   `fetchTime`) through the same typed dispatcher and validates ticker/tickers/orderbook/trades/
@@ -182,12 +183,12 @@ Runs on `ubuntu-latest` on push/PR to `main`/`master` and `workflow_dispatch`. S
    generated sources are gitignored and absent from a fresh checkout).
 5. `npm run test-cangjie`, `npm run pre-transpile-cj`, REST + Pro transpile,
    `bash cangjie/scripts/selftest.sh`, static request/response fixtures
-   (`npx tsx build/cangjieTranspiler.ts $CANGJIE_OFFLINE_EXCHANGES` + `npm run test-cangjie-offline`,
-   representative `bitstamp coinbase kraken bitvavo bithumb bitso okx extended delta hollaex`),
-   static WS frame fixtures (`npx tsx build/cangjieTranspiler.ts --pro $CANGJIE_WS_EXCHANGES` +
-   `npm run ws-tests-cangjie`, representative `bitstamp coinbase kraken bitvavo bithumb bybit okx
-   gate binance paradex foxbit blofin bit2me`), brokerId tests (`npx tsx build/cangjieTranspiler.ts
-   $CANGJIE_ID_EXCHANGES` + `npm run id-tests-cangjie`), then `build-all.sh` (full) or
+   (`npx tsx build/cangjieTranspiler.ts --all` + `npm run test-cangjie-offline` with
+   `CANGJIE_OFFLINE_EXCHANGES=all`, `CANGJIE_TEST_JOBS=4`; all 92 fixture exchanges),
+   static WS frame fixtures (`npx tsx build/cangjieTranspiler.ts --pro --all` +
+   `npm run ws-tests-cangjie` with `CANGJIE_WS_EXCHANGES=all`; all 52 WS fixture exchanges),
+   brokerId tests (`npx tsx build/cangjieTranspiler.ts $CANGJIE_ID_EXCHANGES` +
+   `npm run id-tests-cangjie`; all 30 brokerId exchanges), then `build-all.sh` (full) or
    `build-exchange.sh <id>` (scoped, `timeout-minutes: 60` for the compile step; job timeout
    90 minutes).
 6. Upload the `cangjie/` tree (excluding `target/` and `cjpm.lock`) as the `cangjie-files` artifact.
@@ -199,19 +200,17 @@ for static request/response fixtures, live public unified methods and `--idTests
 
 ### Current test coverage / not yet covered
 
-- Covered offline: printer/IR unit tests, runtime selftest (+ `--baseTests` wrapper), official
-  static request/response fixtures for the 10-exchange representative set above (46 of the 92
-  fixture exchanges verified locally; the dispatcher accepts other compatible ids), static WS
-  frame fixtures for all 52 WS exchanges verified locally (12-exchange representative set in CI),
-  brokerId (`--idTests`) for all 30 official brokerId exchanges, and per-exchange REST/Pro compile
-  gates (smoke set on scoped PRs, all 106 REST + 78 Pro exchanges on full builds);
-  `.github/workflows/cangjie.yml` runs the static request/response + WS fixture + full brokerId
-  suites on every Cangjie run.
+- Covered offline: printer/IR unit tests, runtime selftest (+ `--baseTests` wrapper), all 92
+  official static request/response fixture exchanges (90 executed + apex/lighter skipped for
+  parity with the other non-WASM backends; 7,477 entries), all 52 static WS frame fixture
+  exchanges (399 entries), brokerId (`--idTests`) for all 30 official brokerId exchanges, and
+  per-exchange REST/Pro compile gates (184 generated REST+Pro static libraries compile with
+  `build-all.sh`); `.github/workflows/cangjie.yml` runs the full static request/response (all 92
+  fixture exchanges), full static WS (all 52), and full brokerId suites on every Cangjie run.
 - Covered live (manual/smoke): public unified-method suite (`loadMarkets` + fetch* subset) on
   bitstamp, coinbase and kraken, plus the Cangjie Pro WS smoke exchanges listed above.
-- Not yet covered: the full `ts/src/test/base/**` suite beyond the runtime selftest, the
-  remaining static request/response fixture exchanges beyond the 10-exchange CI set (46 of 92
-  verified locally), and any automated live lane.
+- Not yet covered: the full `ts/src/test/base/**` suite beyond the runtime selftest and any
+  automated live lane (live runs remain manual smoke tests).
 
 - Static WS fixtures use `Client.setupMockTransport()`: no socket is opened, outgoing frames are
   recorded in `mockSentMessages`, and the test runner injects fixture frames through
@@ -264,3 +263,23 @@ for static request/response fixtures, live public unified methods and `--idTests
   HTTP.
 - `deepExtend` deep-merges nested dictionaries in place (shared references are kept for untouched
   sub-objects).
+- Cangjie `as` always yields an `Option`: `(x as Any) is Cls` therefore tests the *Option wrapper*
+  and is always `false` at runtime (cjc accepts it and only fails at runtime, verified on 1.2.1).
+  The bare operand (`e is Cls` on a `catch (e: Exception)` parameter, even against an unrelated
+  class) and an implicit widening (`let a: Any = e`, or passing through an `Any` parameter such as
+  `OptToAny`) keep the runtime type. The printer relies on this for `x instanceof Cls`
+  (`build/ir/printers/cangjie/expr.ts` `typeCheckExpr`); `selftest.cj` pins the behaviour
+  (`instanceof.*`) so an SDK upgrade that changes it is caught. Never hand-write `(x as Any) is Cls`.
+- **Cangjie 1.2.1 runtime SIGSEGV on `return` from a nested loop inside `try`.** When a function
+  executes `return <expr>` from inside a doubly-nested loop (`for`/`while`, two or more levels)
+  that sits inside a `try` block, the process dies with `SIGSEGV` (runtime `ScanEHTable`,
+  independent of `spawn` and of the `catch` body; proven with a minimal probe: single-level loop
+  return and nested-loop return outside `try` are both fine, and the non-matching path that never
+  executes the `return` is fine). Avoid the shape in TS sources: keep only the request inside
+  `try`/`catch` and hoist the lookup + `return` out of the `try` block (see
+  `ts/src/whitebit.ts` `fetchOrder`: `let activeOrders: NullableList = undefined;` /
+  `let executedById: NullableDict = undefined;` assigned inside `try`, searched and returned
+  outside). Keep the search loops flat when possible; a single loop around the search inside
+  `try` is safe, nested loops must be moved out of `try`. `build/` TypeScript AST tests and the
+  Cangjie runtime tests will not catch this — it only crashes at execution time on the return
+  path.

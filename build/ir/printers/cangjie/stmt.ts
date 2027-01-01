@@ -112,7 +112,7 @@ function nullValueFor(cj: string): string {
 function declare(ctx: CangjiePrintContext, ind: string, target: { name: string; type: IRType }, r: ExprResult, varKeyword = 'let'): string {
     const declCj = cjType(target.type);
     const binding = ctx.declareVar(target.name, target.type);
-    const value = r.isNullLiteral ? nullValueFor(declCj) : coerce(ctx, r, declCj);
+    const value = r.isNullLiteral ? nullValueFor(declCj, r.explicitNull === true) : coerce(ctx, r, declCj);
     return `${ind}${varKeyword} ${binding.cjName}: ${declCj} = ${value}`;
 }
 
@@ -198,7 +198,7 @@ function index(ctx: CangjiePrintContext, e: IRExpr): string {
 
 function valueFor(ctx: CangjiePrintContext, value: IRExpr, targetCj: string): string {
     const r = printExpr(ctx, value);
-    return r.isNullLiteral ? (targetCj === ANY ? RT.nullValue : 'None') : coerce(ctx, r, targetCj);
+    return r.isNullLiteral ? (targetCj === ANY ? nullValueFor(ANY, r.explicitNull === true) : 'None') : coerce(ctx, r, targetCj);
 }
 
 function store(ctx: CangjiePrintContext, target: IRExpr, value: IRExpr): string {

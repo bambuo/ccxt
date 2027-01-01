@@ -16,6 +16,11 @@ foreign func strtod(nptr: CString, endptr: CPointer<CPointer<Byte>>): Float64
 /** JS null/undefined travelling through an `Any` slot. */
 public let NULL: Any = Option<Any>.None
 
+/** Explicit JS `null` from source / JSON body (distinct from `undefined`/absent for serialization). */
+public class JsonNullValue {}
+
+public let JSON_NULL: Any = JsonNullValue()
+
 /**
  * Unified structures print as `Dict`; the couple the IR types as a class because their TS
  * interface carries methods (`OrderBook.copy()`) are aliases of the same shape. The real
@@ -24,7 +29,20 @@ public let NULL: Any = Option<Any>.None
 public type OrderBook = WsOrderBook
 
 public func IsNull(x: Any): Bool {
-    x is Option<Any>
+    if (x is JsonNullValue) { return true }
+    if (x is Option<Any>) { return true }
+    if (let Some(opt) <- (x as Option<String>)) { return opt.isNone() }
+    if (let Some(opt) <- (x as Option<Int64>)) { return opt.isNone() }
+    if (let Some(opt) <- (x as Option<Float64>)) { return opt.isNone() }
+    if (let Some(opt) <- (x as Option<Bool>)) { return opt.isNone() }
+    if (let Some(opt) <- (x as Option<Dict>)) { return opt.isNone() }
+    if (let Some(opt) <- (x as Option<ArrayList<Any>>)) { return opt.isNone() }
+    if (let Some(opt) <- (x as Option<ArrayList<String>>)) { return opt.isNone() }
+    if (let Some(opt) <- (x as Option<ArrayList<Dict>>)) { return opt.isNone() }
+    if (let Some(opt) <- (x as Option<ArrayList<Int64>>)) { return opt.isNone() }
+    if (let Some(opt) <- (x as Option<ArrayList<Float64>>)) { return opt.isNone() }
+    if (let Some(opt) <- (x as Option<ArrayList<Bool>>)) { return opt.isNone() }
+    false
 }
 
 /** JS truthiness: 0, NaN, "" and undefined/null are falsy; everything else is truthy. */
@@ -34,7 +52,23 @@ public func Truthy(x: Any): Bool {
     if (let Some(v) <- (x as Int64)) { return v != 0 }
     if (let Some(v) <- (x as Float64)) { return v != 0.0 && !v.isNaN() }
     if (let Some(v) <- (x as String)) { return v.size > 0 }
-    if (x is Option<Any>) { return false }
+    if (IsNull(x)) { return false }
+    if (let Some(opt) <- (x as Option<Bool>)) {
+        if (let Some(v) <- opt) { return v }
+        return false
+    }
+    if (let Some(opt) <- (x as Option<Int64>)) {
+        if (let Some(v) <- opt) { return v != 0 }
+        return false
+    }
+    if (let Some(opt) <- (x as Option<Float64>)) {
+        if (let Some(v) <- opt) { return v != 0.0 && !v.isNaN() }
+        return false
+    }
+    if (let Some(opt) <- (x as Option<String>)) {
+        if (let Some(v) <- opt) { return v.size > 0 }
+        return false
+    }
     true
 }
 
@@ -500,7 +534,33 @@ public func AsArr(x: Any): ArrayList<Any> {
     if (let Some(list) <- (x as ArrayList<ArrayList<Any>>)) {
         return AnyList(list)
     }
-    (x as ArrayList<Any>).getOrThrow()
+    // A typed nullable list passed straight from a hand-written helper (`?Strings`, `?Dict[]`):
+    // unwrap the Option instead of failing the cast to ArrayList<Any>.
+    if (let Some(opt) <- (x as Option<ArrayList<Any>>)) {
+        if (let Some(list) <- opt) { return list }
+        return ArrayList<Any>()
+    }
+    if (let Some(opt) <- (x as Option<ArrayList<String>>)) {
+        if (let Some(list) <- opt) { return AnyList(list) }
+        return ArrayList<Any>()
+    }
+    if (let Some(opt) <- (x as Option<ArrayList<Dict>>)) {
+        if (let Some(list) <- opt) { return AnyList(list) }
+        return ArrayList<Any>()
+    }
+    if (let Some(opt) <- (x as Option<ArrayList<Int64>>)) {
+        if (let Some(list) <- opt) { return AnyList(list) }
+        return ArrayList<Any>()
+    }
+    if (let Some(opt) <- (x as Option<ArrayList<Float64>>)) {
+        if (let Some(list) <- opt) { return AnyList(list) }
+        return ArrayList<Any>()
+    }
+    if (let Some(opt) <- (x as Option<ArrayList<Bool>>)) {
+        if (let Some(list) <- opt) { return AnyList(list) }
+        return ArrayList<Any>()
+    }
+    ArrayList<Any>()
 }
 
 /** An `any[]` holding dictionaries, read as `Dict[]`. */
@@ -535,10 +595,21 @@ public func AsStrArr(x: Any): ArrayList<String> {
 }
 
 public func AsStr(x: Any): String {
+    if (let Some(s) <- (x as String)) { return s }
+    if (let Some(opt) <- (x as Option<String>)) {
+        if (let Some(s) <- opt) { return s }
+        return ""
+    }
     (x as String).getOrThrow()
 }
 
 public func AsBool(x: Any): Bool {
+    if (let Some(b) <- (x as Bool)) { return b }
+    if (let Some(opt) <- (x as Option<Bool>)) {
+        if (let Some(b) <- opt) { return b }
+        return false
+    }
+    if (IsNull(x)) { return false }
     (x as Bool).getOrThrow()
 }
 

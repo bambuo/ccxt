@@ -1096,6 +1096,30 @@ class SourceLowerer {
         return this.typeFromNode(callNode);
     }
 
+    /**
+     * TS declares `safe*` helpers with a non-nullable overload when the default is declared
+     * `string`/`number`, yet a caller passing an `any` (or a cast from a nullable) can still
+     * receive `undefined` at runtime. Treat the call as nullable so its result is not unwrapped
+     * with `getOrThrow()` and `x !== undefined` guards are not constant-folded to true.
+     */
+    private safeCallDefaultUncertain(method: string, args: readonly IRExpr[], sig: IRResolvedSig | undefined): boolean {
+        if (!method.startsWith('safe') || sig === undefined) {
+            return false;
+        }
+        const index = sig.params.findIndex((p) => p.name === '$default' || p.name === 'd' || p.name === 'defaultValue' || p.name === 'defaultNumber' || p.name.startsWith('default'));
+        if (index < 0 || index >= args.length) {
+            return false;
+        }
+        const arg = args[index];
+        if (arg.type.kind === 'any' || arg.type.kind === 'nullable' || arg.type.kind === 'null') {
+            return true;
+        }
+        if (arg.kind === 'cast' && (arg.expr.type.kind === 'nullable' || arg.expr.type.kind === 'any')) {
+            return true;
+        }
+        return false;
+    }
+
     // -----------------------------------------------------------------------
     // Imports, Classes, Properties, Methods
     // -----------------------------------------------------------------------
@@ -1978,6 +2002,11 @@ class SourceLowerer {
                 let varType: IRType;
                 if (ann) {
                     varType = ann.type;
+                } else if (isConst && init !== undefined && init.kind === 'cast' && init.type.kind !== 'nullable' && init.expr.type.kind === 'nullable') {
+                    // `const rawType = this.safeStringLower2 (...) as string`: the TS cast is
+                    // compile-time only and the value may still be undefined; keep the nullable
+                    // type so the declaration does not unwrap it with getOrThrow().
+                    varType = init.expr.type;
                 } else if (isConst && init !== undefined && init === this.lastRawExpr && this.lastRawType !== undefined) {
                     varType = this.lastRawType;
                 } else if (
@@ -2637,6 +2666,8 @@ class SourceLowerer {
             return { kind: 'boolLit', value: false, type: IR_BOOL, span };
 
         case SyntaxKind.NullKeyword:
+            return { kind: 'nullLit', explicitNull: true, type: IR_NULL, span };
+
         case SyntaxKind.UndefinedKeyword:
             return { kind: 'nullLit', type: IR_NULL, span };
 
@@ -2656,7 +2687,7 @@ class SourceLowerer {
                     elements.push({ expr: this.lowerExpr(elem, env), ...(comments ? { comments } : {}) });
                 }
             }
-            const elemType = elements.length > 0 ? elements[0].expr.type : irAny();
+            const elemType = this.inferArrayElemType(elements);
             return { kind: 'arrayLit', elements, type: irArray(elemType), span };
         }
 
@@ -3135,6 +3166,40 @@ class SourceLowerer {
         return { kind: 'dictGet', target, key: indexExpr, type: elemType, span };
     }
 
+    /**
+     * Element type of an array literal: the first element's type when every other element is
+     * compatible (same type, nullable widening, or both numbers), otherwise `any` — a mixed
+     * `[123, '7700', '0.001']` must stay dynamic instead of coercing later elements with `Num`.
+     */
+    private inferArrayElemType(elements: readonly IRArrayElem[]): IRType {
+        if (elements.length === 0) {
+            return irAny();
+        }
+        const types = elements.map((el) => el.expr.type);
+        if (types.some((t) => t.kind === 'any')) {
+            return irAny();
+        }
+        const first = types[0];
+        const compatible = (a: IRType, b: IRType): boolean => {
+            if (irTypeEquals(a, b)) {
+                return true;
+            }
+            if (a.kind === 'nullable' && irTypeEquals(a.inner, b)) {
+                return true;
+            }
+            if (b.kind === 'nullable' && irTypeEquals(b.inner, a)) {
+                return true;
+            }
+            return isNumericType(a) && isNumericType(b);
+        };
+        for (let i = 1; i < types.length; i++) {
+            if (!compatible(types[i], first)) {
+                return irAny();
+            }
+        }
+        return first;
+    }
+
     private lowerCallExpression(node: any, env: FlowEnv, span: IRSourceSpan): IRExpr {
         const callee = node.expression;
         const rawArgs = node.arguments;
@@ -3305,6 +3370,9 @@ class SourceLowerer {
                     finalRetType = irDict(irAny());
                 }
             }
+            if (receiver.kind === 'thisRef' && finalRetType.kind !== 'any' && finalRetType.kind !== 'nullable' && this.safeCallDefaultUncertain(method, args, calleeSig)) {
+                finalRetType = irNullable(finalRetType);
+            }
             const res: IRExpr = {
                 kind: 'methodCall',
                 receiver,
@@ -3318,7 +3386,7 @@ class SourceLowerer {
             };
             if (entry !== undefined && entry.rawReturnType.kind !== 'any') {
                 this.lastRawExpr = res;
-                this.lastRawType = entry.rawReturnType;
+                this.lastRawType = res.type;
             }
             return res;
         }

@@ -206,6 +206,7 @@ export const CANGJIE_RUNTIME = {
     },
     // null/undefined inside the `Any` world
     nullValue: 'NULL',
+    jsonNull: 'JSON_NULL',
     isNull: 'IsNull',
     coalesce: 'Coalesce',
     truthy: 'Truthy',
